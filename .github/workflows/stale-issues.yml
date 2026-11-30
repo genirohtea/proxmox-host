@@ -1,5 +1,5 @@
 ---
-# MANAGED BY TEMPLATE (copied 2026-05-26 from 6bed4) — do not edit. Sync from the source template; user must manage overwrites.
+# MANAGED BY TEMPLATE (copied 2026-11-29 from ce131) — do not edit. Sync from the source template; user must manage overwrites.
 name: Close Stale
 on:
   schedule:
@@ -12,7 +12,7 @@ jobs:
       issues: write
       pull-requests: write
     steps:
-      - uses: actions/stale@v10
+      - uses: actions/stale@v11.0.0
         with:
           days-before-stale: 120
           days-before-close: 60

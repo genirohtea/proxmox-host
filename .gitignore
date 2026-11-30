@@ -1,4 +1,4 @@
-# MANAGED BY TEMPLATE (copied 2026-05-26 from 6bed4) — do not edit. Sync from the source template; user must manage overwrites.
+# MANAGED BY TEMPLATE (copied 2026-11-29 from ce131) — do not edit. Sync from the source template; user must manage overwrites.
 
 # IDE related cache/leak files
 .idea
@@ -26,6 +26,7 @@ ansible.cfg
 
 # Kubernetes related cache/leak files
 kubeconfig
+**/talosconfig
 
 # Terraform related cache/leak files
 **/.terraform
@@ -33,5 +34,6 @@ kubeconfig
 **/*.tfvars
 **/*.bw-provider-state
 **/terraform.tfstate.backup
+**/terraform.tfstate.*.backup
 
 # END MANAGED TEMPLATE — add custom content below

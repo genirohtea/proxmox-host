@@ -1,5 +1,5 @@
 ---
-# MANAGED BY TEMPLATE (copied 2026-05-26 from 6bed4) — do not edit. Sync from the source template; user must manage overwrites.
+# MANAGED BY TEMPLATE (copied 2026-11-29 from ce131) — do not edit. Sync from the source template; user must manage overwrites.
 name: Test
 on:
   pull_request:
@@ -15,7 +15,7 @@ jobs:
       tests_exists: ${{ steps.check_tests.outputs.tests_exists }}
     steps:
       - name: Check out the codebase
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7.0.1
         with:
           path: "${{ github.repository }}"
 
@@ -46,12 +46,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out the codebase
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7.0.1
         with:
           path: "${{ github.repository }}"
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
 
       - name: Run pytest
         run: uv run --with typer --with pytest pytest tests/
@@ -73,12 +73,12 @@ jobs:
           - debian12 # Since most infrastructure is running on debian
     steps:
       - name: Check out the codebase.
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7.0.1
         with:
           path: "${{ github.repository }}"
 
       - name: Set up Python 3.
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7.1.0
         with:
           python-version: '3.x'
 

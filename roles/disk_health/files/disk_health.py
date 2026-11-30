@@ -12,7 +12,7 @@ import re
 import socket
 import subprocess
 import sys
-from typing import Dict, List, Optional, Sequence
+from collections.abc import Sequence
 
 VERSION = "1.0.0"
 _LOGGER = logging.getLogger("disk_health")
@@ -62,9 +62,9 @@ class DiskReport:
     disk: Disk
     protocol: str
     health: str
-    metrics: Dict[str, str]
+    metrics: dict[str, str]
     latest_self_test: str
-    warnings: List[str]
+    warnings: list[str]
     smartctl_exit_status: int
 
 
@@ -76,7 +76,7 @@ class Config:
     recipient: str
     email_enabled: bool
     self_tests_enabled: bool
-    mail_forward_bin: Optional[str]
+    mail_forward_bin: str | None
     now: datetime.datetime
 
     @property
@@ -84,13 +84,13 @@ class Config:
         return int(self.now.strftime("%U"))
 
     @property
-    def self_test_type(self) -> Optional[str]:
+    def self_test_type(self) -> str | None:
         if not self.self_tests_enabled or self.now.isoweekday() != _SUNDAY:
             return None
         return "short" if self.week_number % 2 == 1 else "long"
 
 
-def _parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Email SMART and NVMe health for all physical disks.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
@@ -140,7 +140,7 @@ def _human_size(size_bytes: int) -> str:
     return f"{size_bytes} B"
 
 
-def list_physical_disks() -> List[Disk]:
+def list_physical_disks() -> list[Disk]:
     """Enumerate physical disks, excluding loop, zram, and device-mapper nodes."""
     result = _run(
         [
@@ -182,12 +182,12 @@ def list_physical_disks() -> List[Disk]:
 
 def _parse_health(output: str) -> str:
     for line in output.splitlines():
-        if re.search(r"SMART (?:overall-health|Health Status)", line, re.I):
+        if re.search(r"SMART (?:overall-health|Health Status)", line, re.IGNORECASE):
             return line.split(":", 1)[-1].strip()
     return "SMART not available"
 
 
-def _parse_sata_attribute(output: str, names: Sequence[str]) -> Optional[str]:
+def _parse_sata_attribute(output: str, names: Sequence[str]) -> str | None:
     # Preserve the caller's preference order. In particular,
     # Wear_Leveling_Count should win over Media_Wearout_Indicator when a drive
     # happens to expose both.
@@ -200,7 +200,7 @@ def _parse_sata_attribute(output: str, names: Sequence[str]) -> Optional[str]:
     return None
 
 
-def parse_sata_metrics(output: str) -> Dict[str, str]:
+def parse_sata_metrics(output: str) -> dict[str, str]:
     """Parse every SATA metric exposed by the upstream disk-health tool."""
     metrics = {}
     for key, names in _SATA_ATTRIBUTES.items():
@@ -210,7 +210,7 @@ def parse_sata_metrics(output: str) -> Dict[str, str]:
     return metrics
 
 
-def parse_nvme_metrics(output: str) -> Dict[str, str]:
+def parse_nvme_metrics(output: str) -> dict[str, str]:
     """Parse every NVMe metric exposed by the upstream disk-health tool."""
     metrics = {}
     for line in output.splitlines():
@@ -226,7 +226,7 @@ def parse_nvme_metrics(output: str) -> Dict[str, str]:
 def _latest_self_test(output: str) -> str:
     for line in output.splitlines():
         stripped = line.strip()
-        if stripped.startswith("# 1") or stripped.startswith("#1"):
+        if stripped.startswith(("# 1", "#1")):
             return " ".join(stripped.split())
     lowered = output.lower()
     if "no self-tests have been logged" in lowered:
@@ -236,7 +236,7 @@ def _latest_self_test(output: str) -> str:
     return "No completed self-test entry found"
 
 
-def _integer(value: Optional[str]) -> Optional[int]:
+def _integer(value: str | None) -> int | None:
     if value is None:
         return None
     match = re.search(r"[\d,]+", value)
@@ -248,11 +248,11 @@ def _integer(value: Optional[str]) -> Optional[int]:
         return None
 
 
-def _percent(value: Optional[str]) -> Optional[int]:
+def _percent(value: str | None) -> int | None:
     return _integer(value)
 
 
-def _metric_warnings(protocol: str, metrics: Dict[str, str]) -> List[str]:
+def _metric_warnings(protocol: str, metrics: dict[str, str]) -> list[str]:
     warnings = []
     if protocol == "NVMe":
         media_errors = _integer(metrics.get("media_integrity_errors"))
@@ -311,7 +311,7 @@ def inspect_disk(disk: Disk) -> DiskReport:
     )
 
 
-def _format_metric(label: str, value: Optional[str]) -> str:
+def _format_metric(label: str, value: str | None) -> str:
     return f"  {label}: {value if value is not None else 'Unavailable'}"
 
 
@@ -359,7 +359,7 @@ def format_report(report: DiskReport) -> str:
     return "\n".join(lines)
 
 
-def _find_mail_forward(explicit: Optional[str]) -> Optional[str]:
+def _find_mail_forward(explicit: str | None) -> str | None:
     if explicit:
         return explicit if os.path.exists(explicit) else None
     return next(
@@ -397,7 +397,7 @@ def send_email(config: Config, subject: str, body: str) -> bool:
     return True
 
 
-def start_self_tests(disks: Sequence[Disk], test_type: Optional[str]) -> List[str]:
+def start_self_tests(disks: Sequence[Disk], test_type: str | None) -> list[str]:
     if test_type is None:
         return []
     messages = []
@@ -438,7 +438,7 @@ def run(config: Config) -> int:
     return 0 if send_email(config, subject, body) else 1
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
     _setup_logging(args.log_file)
     config = Config(
