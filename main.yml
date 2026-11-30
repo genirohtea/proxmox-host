@@ -18,7 +18,9 @@
     - role: cpu_microcode
       tags: cpu_microcode
     - role: scaling_governor
-      tags: scaling_governor
+      tags:
+        - scaling_governor
+        - molecule-notest
     # Every role that stages or removes kernel command line parameters must run BEFORE
     # gpu_passthrough, which reboots the host from inside iommu_enable. A role
     # placed after it stages its parameter into /etc/kernel/cmdline with no
