@@ -1,5 +1,5 @@
 ---
-# MANAGED BY TEMPLATE (copied 2026-05-26 from 6bed4) — do not edit. Sync from the source template; user must manage overwrites.
+# MANAGED BY TEMPLATE (copied 2026-11-29 from ce131) — do not edit. Sync from the source template; user must manage overwrites.
 # This workflow requires a GALAXY_API_KEY secret present in the GitHub
 # repository or organization.
 #
@@ -41,13 +41,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out the codebase.
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7.0.1
         with:
           path: "${{ github.repository }}"
 
       # Add steps to release project here
       - name: Set up Python 3.
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7.1.0
         with:
           python-version: '3.x'
 

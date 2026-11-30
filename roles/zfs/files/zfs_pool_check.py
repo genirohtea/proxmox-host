@@ -44,7 +44,7 @@ import re
 import socket
 import subprocess
 import sys
-from typing import Dict, List, Optional, Sequence, Tuple
+from collections.abc import Sequence
 
 VERSION = "2024-py"
 
@@ -77,9 +77,9 @@ class Config:
     log_file: str
     console: bool
     dry_run: bool
-    pools: Optional[List[str]]
+    pools: list[str] | None
     email_enabled: bool
-    mail_forward_bin: Optional[str]
+    mail_forward_bin: str | None
     state_file: str
     now: datetime.datetime
 
@@ -98,7 +98,7 @@ class Config:
         return self.week_number % 2 == 1
 
 
-def _parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     """Parses command line arguments.
 
     Args:
@@ -191,7 +191,7 @@ class PoolChecker:
         self._state = self._load_state()
 
         # Notifications accumulated during the run and sent at the end.
-        self._scrub_alerts: List[str] = []
+        self._scrub_alerts: list[str] = []
 
     # ---------------------------------------------------------------------------
     # Low-level command helpers.
@@ -233,14 +233,14 @@ class PoolChecker:
     # Notification helpers.
     # ---------------------------------------------------------------------------
     @staticmethod
-    def _find_mail_forward() -> Optional[str]:
+    def _find_mail_forward() -> str | None:
         """Returns the path to proxmox-mail-forward, or None if not installed."""
         for path in _MAIL_FORWARD_CANDIDATES:
             if os.path.exists(path):
                 return path
         return None
 
-    def _load_state(self) -> Dict[str, str]:
+    def _load_state(self) -> dict[str, str]:
         """Loads the scrub-alert de-duplication state (empty on any error)."""
         try:
             with open(self.config.state_file, "r", encoding="utf-8") as handle:
@@ -311,7 +311,7 @@ class PoolChecker:
     # ---------------------------------------------------------------------------
     # Per-pool maintenance steps.
     # ---------------------------------------------------------------------------
-    def _list_pools(self) -> List[str]:
+    def _list_pools(self) -> list[str]:
         """Returns the pools to operate on (explicit selection or every pool)."""
         if self.config.pools:
             return list(self.config.pools)
@@ -356,7 +356,7 @@ class PoolChecker:
         else:
             _LOGGER.info(message, *args)
 
-    def _list_stats(self, pool: str) -> List[str]:
+    def _list_stats(self, pool: str) -> list[str]:
         """Returns ``[size, free, capacity]`` from a single ``zpool list`` call."""
         output = self._query(
             ["zpool", "list", "-H", "-o", "size,free,capacity", pool],
@@ -392,13 +392,14 @@ class PoolChecker:
         if repair is None:
             return
         repaired, errors = repair
-        if (repaired not in ("0", "0B")) or errors > 0:
-            if self._state.get(pool) != last_scrub:
-                self._state[pool] = last_scrub
-                self._scrub_alerts.append(f"{pool}: {last_scrub}")
+        if (repaired not in ("0", "0B") or errors > 0) and self._state.get(
+            pool,
+        ) != last_scrub:
+            self._state[pool] = last_scrub
+            self._scrub_alerts.append(f"{pool}: {last_scrub}")
 
     @staticmethod
-    def _parse_scrub_repair(scan_line: str) -> Optional[Tuple[str, int]]:
+    def _parse_scrub_repair(scan_line: str) -> tuple[str, int] | None:
         """Parses a completed-scrub ``scan:`` line into ``(repaired, errors)``.
 
         Returns None for lines that are not a finished scrub (e.g. a scrub in
@@ -446,7 +447,7 @@ class PoolChecker:
         _LOGGER.info("Finished ZFS pool check")
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """Program entry point."""
     args = _parse_args(argv)
     _setup_logging(args.log_file, args.console)

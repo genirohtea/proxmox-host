@@ -1,5 +1,5 @@
 ---
-# MANAGED BY TEMPLATE (copied 2026-05-26 from 6bed4) — do not edit. Sync from the source template; user must manage overwrites.
+# MANAGED BY TEMPLATE (copied 2026-11-29 from ce131) — do not edit. Sync from the source template; user must manage overwrites.
 name: Create Release
 on:
   push:
@@ -15,12 +15,25 @@ jobs:
     steps:
       - name: Mint GitHub App installation token
         id: app-token
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@v3.4.0
         with:
           app-id: ${{ secrets.GH_APP_ID }}
           private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
 
-      - name: Generate release, changelog.
+      - name: Check out the codebase.
+        uses: actions/checkout@v7.0.1
+
+      - name: Check for release-please manifest
+        id: manifest
+        run: |
+          if [ -f .release-please-manifest.json ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Generate release, changelog (manifest mode).
+        if: steps.manifest.outputs.exists == 'true'
         uses: googleapis/release-please-action@v5.0.0
         with:
           # GitHub App installation token from the shared automation App
@@ -31,8 +44,14 @@ jobs:
           # suppressed by GitHub's loop-prevention rule. See the README
           # section "Authorizing automation with a GitHub App".
           token: ${{ steps.app-token.outputs.token }}
-          # this is a built-in strategy in release-please, see "Action Inputs"
-          # for more options
+          config-file: .github/release-please-config.json
+
+      - name: Generate release, changelog (fallback).
+        if: steps.manifest.outputs.exists != 'true'
+        uses: googleapis/release-please-action@v5.0.0
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          # Fallback for consumer repos without .release-please-manifest.json.
           release-type: simple
 
   release-issues:
@@ -43,16 +62,16 @@ jobs:
     steps:
       - name: Mint GitHub App installation token
         id: app-token
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@v3.4.0
         with:
           app-id: ${{ secrets.GH_APP_ID }}
           private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
 
       - name: Check out the codebase.
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7.0.1
 
       - name: "TODO to Issue"
-        uses: "alstr/todo-to-issue-action@v5.1.14"
+        uses: "alstr/todo-to-issue-action@v5.1.15"
         with:
           PROJECTS_SECRET: ${{ steps.app-token.outputs.token }}
           # Add ignore regex here

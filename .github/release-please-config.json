@@ -1,0 +1,35 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "packages": {
+    ".": {
+      "changelog-sections": [
+        {
+          "hidden": false,
+          "section": "Features",
+          "type": "feat"
+        },
+        {
+          "hidden": false,
+          "section": "Bug Fixes",
+          "type": "fix"
+        },
+        {
+          "hidden": false,
+          "section": "Performance Improvements",
+          "type": "perf"
+        },
+        {
+          "hidden": false,
+          "section": "Reverts",
+          "type": "revert"
+        },
+        {
+          "hidden": false,
+          "section": "Miscellaneous Chores",
+          "type": "chore"
+        }
+      ],
+      "release-type": "simple"
+    }
+  }
+}

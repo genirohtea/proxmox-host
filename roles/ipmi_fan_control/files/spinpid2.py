@@ -39,11 +39,12 @@ import socket
 import subprocess
 import sys
 import time
+from collections.abc import Mapping
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any
 
-import jsonschema  # ty: ignore[unresolved-import]
-import yaml  # ty: ignore[unresolved-import]
+import jsonschema  # ty: ignore[import-not-found]
+import yaml  # ty: ignore[import-not-found]
 
 VERSION = "2020-08-20-py"
 
@@ -91,7 +92,7 @@ class Settings:
     """Validated, resolved settings loaded from the YAML settings file."""
 
     # Output.
-    ipmitool: List[str]
+    ipmitool: list[str]
     log_file: str
     console: bool
     cpu_log_enable: bool
@@ -168,7 +169,7 @@ class Settings:
         )
 
 
-def _parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Parses command line arguments.
 
     Args:
@@ -304,16 +305,16 @@ class FanController:
         self.first_time = True
         self.errc = 0.0
         self.errc_valid = True
-        self.duty_cpu: Optional[int] = None
-        self.duty_periph: Optional[int] = None
-        self.duty_cpu_last: Optional[int] = None
-        self.duty_periph_last: Optional[int] = None
-        self.cpu_temp: Optional[int] = None
-        self.mode: Optional[int] = None
+        self.duty_cpu: int | None = None
+        self.duty_periph: int | None = None
+        self.duty_cpu_last: int | None = None
+        self.duty_periph_last: int | None = None
+        self.cpu_temp: int | None = None
+        self.mode: int | None = None
         self.mode_text: str = ""
-        self.fan_rpm: Dict[str, Optional[int]] = {}
+        self.fan_rpm: dict[str, int | None] = {}
         self.pd = 0
-        self.tmean: Optional[float] = None
+        self.tmean: float | None = None
 
         # Display strings for the periodic status line.
         self.tmax_str = _MISSING
@@ -331,14 +332,14 @@ class FanController:
         self.cpu_temp_sysctl = False
         self.cores = 0
 
-        self.devlist: List[str] = []
+        self.devlist: list[str] = []
         self._sdr_text = ""
 
         # Email notifications (via proxmox-mail-forward).
         self._hostname = socket.gethostname()
         self._mail_forward_bin = self._find_mail_forward()
         # Rate-limit temperature alerts to at most one per day.
-        self._last_temp_email: Optional[datetime] = None
+        self._last_temp_email: datetime | None = None
 
     # ---------------------------------------------------------------------------
     # Low-level command helpers.
@@ -358,7 +359,7 @@ class FanController:
         """Converts a hex ``ipmitool raw`` response (e.g. ' 32') to an int."""
         return int(text.strip().replace(" ", ""), 16)
 
-    def _fan_rpm_from_sdr(self, sdr_text: str, name: str) -> Optional[int]:
+    def _fan_rpm_from_sdr(self, sdr_text: str, name: str) -> int | None:
         """Extracts the RPM for the named fan from ``ipmitool sdr`` output."""
         for line in sdr_text.splitlines():
             if name in line:
@@ -371,7 +372,7 @@ class FanController:
     # Notifications (via proxmox-mail-forward).
     # ---------------------------------------------------------------------------
     @staticmethod
-    def _find_mail_forward() -> Optional[str]:
+    def _find_mail_forward() -> str | None:
         """Returns the path to proxmox-mail-forward, or None if not installed."""
         for path in _MAIL_FORWARD_CANDIDATES:
             if os.path.exists(path):
@@ -403,7 +404,7 @@ class FanController:
                 result.stderr.decode(errors="replace").strip(),
             )
 
-    def _maybe_temp_alert(self, over_threshold: List[str]) -> None:
+    def _maybe_temp_alert(self, over_threshold: list[str]) -> None:
         """Emails when a drive or the CPU is over the threshold (once per day).
 
         Args:
@@ -483,7 +484,7 @@ class FanController:
     # ---------------------------------------------------------------------------
     # Fan adjustment.
     # ---------------------------------------------------------------------------
-    def adjust_fans(self, zone: int, duty: int, duty_last: Optional[int]) -> None:
+    def adjust_fans(self, zone: int, duty: int, duty_last: int | None) -> None:
         """Sets a zone's duty cycle if it changed (or on the first pass)."""
         if duty != duty_last or self.first_time:
             # 0x30 0x70 0x66 1 <zone> <duty> -> set the zone's duty cycle.
@@ -537,7 +538,7 @@ class FanController:
         tsum = 0
         spinning = 0
         cells = []
-        hot_drives: List[str] = []
+        hot_drives: list[str] = []
 
         for device in self.devlist:
             result = subprocess.run(
@@ -554,7 +555,7 @@ class FanController:
                 # smartctl returns 1 (bit 0 set) for a missing drive.
                 status = "?"
 
-            temp: Optional[int] = None
+            temp: int | None = None
             if status == "*":
                 temp = self._parse_drive_temp(result.stdout)
                 if temp is not None:
@@ -589,7 +590,7 @@ class FanController:
             errc = tmean - self.setpoint
             p = self.kp * errc
             d = self.kd * (errc - errp) / self.drive_t
-            pd = int(round(p + d))
+            pd = round(p + d)
 
             self.tmean = tmean
             self.errc = errc
@@ -613,7 +614,7 @@ class FanController:
         return f"{drive_cells}^{self.tmax_str:<3} {self.tmean_str:>5}"
 
     @staticmethod
-    def _parse_drive_temp(smart_output: str) -> Optional[int]:
+    def _parse_drive_temp(smart_output: str) -> int | None:
         """Extracts a drive temperature from ``smartctl -a`` output."""
         if "Temperature_Celsius" in smart_output:
             # Most SATA drives: take the 10th field of the attribute line.
@@ -917,7 +918,7 @@ class FanController:
                 break
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     """Program entry point."""
     args = _parse_args(argv)
     try:
