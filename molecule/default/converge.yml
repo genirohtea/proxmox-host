@@ -26,5 +26,5 @@
 - name: Run playbook
   ansible.builtin.import_playbook: ../../main.yml
   vars:
-    allow_reboot: true
+    allow_reboot: false
     pinned_kernel_version: "6.5.13-3-pve"

@@ -13,20 +13,36 @@
   become: true
   when: (hugepages_2mb_gib | int) == 0
   block:
+    - name: "Check if the systemd-boot kernel command line exists"
+      ansible.builtin.stat:
+        path: /etc/kernel/cmdline
+      register: hugepages_remove_cmdline
+      when: bootloader_type == "systemd"
+
     - name: "Remove hugepage parameters from the systemd-boot kernel command line"
       ansible.builtin.replace:
         path: /etc/kernel/cmdline
         regexp: '\s+(?:default_hugepagesz|hugepagesz|hugepages)=[^\s"]+'
         replace: ''
-      when: bootloader_type == "systemd"
+      when:
+        - bootloader_type == "systemd"
+        - hugepages_remove_cmdline.stat.exists
       notify: "Refresh Proxmox boot configuration"
+
+    - name: "Check if the GRUB default configuration exists"
+      ansible.builtin.stat:
+        path: /etc/default/grub
+      register: hugepages_remove_grub
+      when: bootloader_type == "grub"
 
     - name: "Remove hugepage parameters from the GRUB kernel command line"
       ansible.builtin.replace:
         path: /etc/default/grub
         regexp: '\s+(?:default_hugepagesz|hugepagesz|hugepages)=[^\s"]+'
         replace: ''
-      when: bootloader_type == "grub"
+      when:
+        - bootloader_type == "grub"
+        - hugepages_remove_grub.stat.exists
       notify: "Update GRUB configuration"
 
     - name: "Write hugepage removal before any later role reboots"
