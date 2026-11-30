@@ -1,4 +1,4 @@
-# MANAGED BY TEMPLATE (copied 2026-11-29 from ce131) — do not edit. Sync from the source template; user must manage overwrites.
+# MANAGED BY TEMPLATE (copied 2026-11-29 from 42a31) — do not edit. Sync from the source template; user must manage overwrites.
 
 [env]
 # Arbitrary Environment Variables
@@ -9,6 +9,9 @@ PROJECT_NAME = 'proxmox-host'
 # Examples:
 # python = '3.15.2'
 # opentofu = '1.13.10'
+# terraform-docs = 'latest'
+# tflint = 'latest'
+# trivy = 'latest'
 
 [plugins]
 # specify a custom repo url

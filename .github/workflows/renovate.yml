@@ -1,5 +1,5 @@
 ---
-# MANAGED BY TEMPLATE (copied 2026-11-29 from ce131) — do not edit. Sync from the source template; user must manage overwrites.
+# MANAGED BY TEMPLATE (copied 2026-11-29 from 42a31) — do not edit. Sync from the source template; user must manage overwrites.
 # Self-hosted Renovate runner. Reads `.github/renovate.json5` and opens
 # update PRs for GitHub Actions, pre-commit hooks, and mise tools.
 # Avoids the need to install the Renovate GitHub App on every consumer repo.

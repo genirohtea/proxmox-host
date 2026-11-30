@@ -1,5 +1,5 @@
 ---
-# MANAGED BY TEMPLATE (copied 2026-11-29 from ce131) — do not edit. Sync from the source template; user must manage overwrites.
+# MANAGED BY TEMPLATE (copied 2026-11-29 from 42a31) — do not edit. Sync from the source template; user must manage overwrites.
 # Test locally using prek run --all-files (or pre-commit run --all-files)
 # This config is consumed by prek (https://github.com/j178/prek), a
 # drop-in Rust replacement for pre-commit. The schema is identical.
