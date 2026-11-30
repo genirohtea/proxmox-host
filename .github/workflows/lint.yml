@@ -1,5 +1,5 @@
 ---
-# MANAGED BY TEMPLATE (copied 2026-11-29 from ce131) — do not edit. Sync from the source template; user must manage overwrites.
+# MANAGED BY TEMPLATE (copied 2026-11-29 from 42a31) — do not edit. Sync from the source template; user must manage overwrites.
 name: Lint
 on:
   pull_request:
@@ -24,8 +24,56 @@ jobs:
       - name: Install uv (provides uvx for the ty hook).
         uses: astral-sh/setup-uv@v10.4.0
 
+      # Only install OpenTofu linter binaries when the repo actually contains
+      # .tf/.tofu files, keeping non-OpenTofu repos fast.
+      - name: Check for OpenTofu files.
+        id: check-tofu
+        run: |
+          if find . -not -path '*/.git/*' -not -path '*/.terraform/*' \( -name '*.tf' -o -name '*.tofu' \) -print -quit | grep -q .; then
+            echo "has_tofu=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_tofu=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Set up mise without shims so subdirectories with secret-backed mise.toml
+      # files (e.g. BWS exec templates) are not evaluated during linting.
+      - name: Set up mise for OpenTofu linters.
+        if: steps.check-tofu.outputs.has_tofu == 'true'
+        uses: jdx/mise-action@v5.4.0
+        with:
+          install: false
+          add_shims_to_path: false
+
+      # Respect versions pinned in the repo's .mise.toml when present, and fall
+      # back to latest otherwise. Export direct tool bin paths to GITHUB_PATH.
+      - name: Install OpenTofu tools via mise.
+        if: steps.check-tofu.outputs.has_tofu == 'true'
+        run: |
+          for tool in opentofu terraform-docs tflint trivy; do
+            if mise ls --current "$tool" 2>/dev/null | grep -q "$tool"; then
+              mise install "$tool"
+            else
+              mise use -g "$tool@latest"
+            fi
+          done
+          mise bin-paths >> "$GITHUB_PATH"
+
+      # Bridgecrew no longer ships standalone checkov_linux_X86_64.zip assets,
+      # so install checkov as a uv tool instead of via mise.
+      - name: Install checkov via uv.
+        if: steps.check-tofu.outputs.has_tofu == 'true'
+        run: |
+          uv tool install checkov
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
       - name: Run the pre-commit linters via prek.
         uses: j178/prek-action@v3.1.1
+        env:
+          # Avoid touching workspace state during `tofu init -backend=false` in
+          # `tofu_validate`; provide a dummy passphrase for pbkdf2-encrypted
+          # OpenTofu configs (unused by non-OpenTofu repos).
+          TF_WORKSPACE: default
+          TF_VAR_state_passphrase: dummy-passphrase-for-ci-lint
         with:
           extra-args: --all-files
 
