@@ -28,7 +28,10 @@ provisioner:
   playbooks:
     converge: ${MOLECULE_PLAYBOOK:-converge.yml}
   inventory:
-    host_vars:
-      instance:
-        allow_reboot: true
+    group_vars:
+      all:
+        allow_reboot: false
+        bootloader_type: grub
+        is_root_email_set: true
         pinned_kernel_version: "6.5.13-3-pve"
+        site: molecule
