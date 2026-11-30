@@ -55,9 +55,22 @@
     state: present
     regexp: |
       ^deb {{ item.uri }} \w+{{ item.repo }} main contrib
-    line: "deb {{ item.uri }} {{ ansible_facts['distribution_release'] }}{{ item.repo }} main contrib"
+    line: "deb {{ item.uri }} {{ ansible_facts['distribution_release'] }}{{ item.repo }} {{ fix_package_repos_debian_components }}"
   with_items:
     - {uri: "http://ftp.us.debian.org/debian", repo: ""}
     - {uri: "http://ftp.us.debian.org/debian", repo: "-updates"}
     - {uri: "http://security.debian.org", repo: "-security"}
   when: sources_list.stat.exists
+
+- name: "Check if deb822 /etc/apt/sources.list.d/debian.sources exists"
+  ansible.builtin.stat:
+    path: /etc/apt/sources.list.d/debian.sources
+  register: debian_sources
+  when: not sources_list.stat.exists
+
+- name: "Ensure non-free-firmware component is enabled in debian.sources"
+  ansible.builtin.replace:
+    path: /etc/apt/sources.list.d/debian.sources
+    regexp: "^Components:.*$"
+    replace: "Components: {{ fix_package_repos_debian_components }}"
+  when: not sources_list.stat.exists and debian_sources.stat.exists
