@@ -19,6 +19,11 @@
     line: "# deb https://enterprise.proxmox.com/debian/pve {{ ansible_facts['distribution_release'] }} pve-enterprise"
   when: pve_enterprise_list.stat.exists
 
+- name: "Check if the Proxmox bookworm release keyring exists"
+  ansible.builtin.stat:
+    path: /etc/apt/trusted.gpg.d/proxmox-release-bookworm.gpg
+  register: proxmox_bookworm_keyring
+
 - name: "Configure the Ceph Reef no-subscription repository"
   ansible.builtin.copy:
     dest: /etc/apt/sources.list.d/ceph.list
@@ -29,6 +34,7 @@
       # The enterprise repository requires a paid Proxmox subscription.
       # deb https://enterprise.proxmox.com/debian/ceph-reef bookworm enterprise
       deb http://download.proxmox.com/debian/ceph-reef bookworm no-subscription
+  when: proxmox_bookworm_keyring.stat.exists
 
 - name: "Check if /etc/apt/sources.list exists"
   ansible.builtin.stat:
@@ -41,7 +47,7 @@
     state: present
     search_string: "deb http://download.proxmox.com/debian {{ ansible_facts['distribution_release'] }} pve-no-subscription"
     line: "deb http://download.proxmox.com/debian {{ ansible_facts['distribution_release'] }} pve-no-subscription"
-  when: sources_list.stat.exists
+  when: sources_list.stat.exists and proxmox_bookworm_keyring.stat.exists
 
 - name: "Ensure debian default sources are correct"
   ansible.builtin.lineinfile:
