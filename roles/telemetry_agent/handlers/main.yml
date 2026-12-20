@@ -25,3 +25,8 @@
     state: restarted
     daemon_reload: true
   become: true
+
+- name: Reload systemd for compute metrics
+  ansible.builtin.systemd:
+    daemon_reload: true
+  become: true

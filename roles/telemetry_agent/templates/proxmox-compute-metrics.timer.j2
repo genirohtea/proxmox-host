@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh Proxmox host GPU and per-VM/LXC PSI metrics
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec={{ telemetry_agent_compute_metrics_interval }}
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

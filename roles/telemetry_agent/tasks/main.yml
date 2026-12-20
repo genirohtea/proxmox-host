@@ -17,6 +17,9 @@
     - name: "Install the SMART exporter"
       ansible.builtin.import_tasks: smartctl_exporter.yml
 
+    - name: "Install the Proxmox compute metrics collector (host GPU and guest PSI)"
+      ansible.builtin.import_tasks: compute_metrics.yml
+
     - name: "Install the Alloy agent"
       ansible.builtin.import_tasks: alloy.yml
 
