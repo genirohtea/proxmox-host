@@ -12,6 +12,7 @@ none of those properties should instead be polled from Toyota with a Prometheus 
 | Host OS    | `prometheus.exporter.unix`                    | Embedded node_exporter; no separate package or port       |
 | ZFS        | `zfs` collector                               | ARC hit/miss and per-pool I/O                             |
 | Scripts    | textfile collector                            | `/var/lib/node_exporter/textfile_collector`               |
+| Compute    | `proxmox-compute-metrics.timer` (15s)         | Per-VM/LXC cgroup v2 PSI and host GPU sysfs/hwmon metrics |
 | Proxmox VE | `prometheus-pve-exporter` on `127.0.0.1:9221` | Guests, storages, quorum, and replication                 |
 | Disk SMART | `smartctl_exporter` on `127.0.0.1:9633`       | Health, temperature, wear, errors, and device metadata    |
 | Logs       | `loki.source.journal`                         | Proxmox services, ZED, kernel, vfio-pci, and IOMMU events |

@@ -1,0 +1,14 @@
+[Unit]
+Description=Publish Proxmox host GPU and per-VM/LXC PSI metrics for Prometheus
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 {{ telemetry_agent_compute_metrics_script }} --prometheus-file {{ telemetry_agent_compute_metrics_file }}
+User=root
+Group=root
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=full
+ReadWritePaths={{ telemetry_agent_textfile_dir }}

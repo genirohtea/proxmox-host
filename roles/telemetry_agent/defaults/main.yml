@@ -77,6 +77,9 @@ telemetry_agent_listen_address: "127.0.0.1:12345"
 # (zfs_pool_check.py, disk_health.py, spinpid2.py): anything dropped here as a
 # .prom file becomes a Prometheus series with no additional exporter.
 telemetry_agent_textfile_dir: "/var/lib/node_exporter/textfile_collector"
+telemetry_agent_compute_metrics_script: "/usr/local/bin/proxmox-compute-metrics"
+telemetry_agent_compute_metrics_file: "{{ telemetry_agent_textfile_dir }}/proxmox_compute.prom"
+telemetry_agent_compute_metrics_interval: "15s"
 
 # SMART metrics use the upstream prometheus-community exporter. It runs as
 # root because smartctl requires raw disk access, but is reachable only by the

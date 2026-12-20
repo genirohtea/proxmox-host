@@ -144,6 +144,11 @@ discovery.relabel "journal" {
     source_labels = ["__journal_priority_keyword"]
     target_label  = "level"
   }
+
+  rule {
+    source_labels = ["__journal_syslog_identifier"]
+    target_label  = "syslog_identifier"
+  }
 }
 
 loki.source.journal "journald" {
@@ -167,5 +172,11 @@ loki.write "toyota" {
   endpoint {
     url = "{{ telemetry_agent_loki_push_url }}"
     bearer_token_file = "{{ telemetry_agent_credential_dir }}/telemetry-api-key"
+  }
+
+  // Buffer logs on local disk across Toyota or network outages so security
+  // and SSH/auth logs are not silently lost.
+  wal {
+    enabled = true
   }
 }
