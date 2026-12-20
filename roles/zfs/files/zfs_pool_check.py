@@ -94,6 +94,60 @@ class VdevHealth:
     vdev: str
     vdev_class: str
     state: str
+    read_errors: Optional[int] = None
+    write_errors: Optional[int] = None
+    checksum_errors: Optional[int] = None
+
+
+@dataclasses.dataclass(frozen=True)
+class PoolScanStatus:
+    """Current scrub and resilver state parsed from ``zpool status``."""
+
+    pool: str
+    scrub_in_progress: bool
+    resilver_in_progress: bool
+    last_scrub_unixtime: int
+
+
+@dataclasses.dataclass(frozen=True)
+class PoolCapacity:
+    """Pool-level capacity and fragmentation parsed from ``zpool list -vHp``."""
+
+    pool: str
+    size_bytes: int
+    allocated_bytes: int
+    free_bytes: int
+    capacity_percent: Optional[float]
+    fragmentation_percent: Optional[float]
+
+
+@dataclasses.dataclass(frozen=True)
+class VdevClassCapacity:
+    """Aggregated capacity and fragmentation for one vdev allocation class."""
+
+    pool: str
+    vdev_class: str
+    size_bytes: int
+    allocated_bytes: int
+    free_bytes: int
+    capacity_percent: float
+    fragmentation_percent: Optional[float]
+
+
+@dataclasses.dataclass(frozen=True)
+class DatasetUsage:
+    """Usage statistics for one ZFS filesystem or volume."""
+
+    pool: str
+    dataset: str
+    dataset_type: str
+    used_bytes: int
+    available_bytes: int
+    referenced_bytes: int
+    used_by_dataset_bytes: int
+    used_by_snapshots_bytes: int
+    compress_ratio: float
+    quota_bytes: int
 
 
 @dataclasses.dataclass(frozen=True)
@@ -196,8 +250,28 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _parse_optional_int(raw: str) -> int | None:
+    token = raw.strip()
+    if not token or token in ("-", "none"):
+        return None
+    try:
+        return int(token)
+    except ValueError:
+        return None
+
+
+def _parse_optional_percent(raw: str) -> float | None:
+    token = raw.strip().rstrip("%")
+    if not token or token in ("-", "none"):
+        return None
+    try:
+        return float(token)
+    except ValueError:
+        return None
+
+
 def parse_vdev_health(pool: str, status: str) -> list[VdevHealth]:
-    """Parse topology health from ``zpool status -p -P`` output.
+    """Parse topology health and error counters from ``zpool status -p -P``.
 
     The pool root is omitted because node exporter's ZFS collector already
     publishes it as ``node_zfs_zpool_state``. Topology groups (mirror/raidz)
@@ -232,36 +306,475 @@ def parse_vdev_health(pool: str, status: str) -> list[VdevHealth]:
             continue
         if not root_seen:
             continue
-        vdevs.append(VdevHealth(pool, name, vdev_class, state))
+        read_errors = _parse_optional_int(fields[2]) if len(fields) >= 5 else None
+        write_errors = _parse_optional_int(fields[3]) if len(fields) >= 5 else None
+        checksum_errors = _parse_optional_int(fields[4]) if len(fields) >= 5 else None
+        vdevs.append(
+            VdevHealth(
+                pool,
+                name,
+                vdev_class,
+                state,
+                read_errors=read_errors,
+                write_errors=write_errors,
+                checksum_errors=checksum_errors,
+            ),
+        )
     return vdevs
+
+
+def parse_scan_status(pool: str, status: str) -> PoolScanStatus:
+    """Parse scrub/resilver progress and last scrub completion timestamp."""
+    scan_line = ""
+    for raw_line in status.splitlines():
+        stripped = raw_line.strip()
+        if stripped.startswith("scan:"):
+            scan_line = stripped[len("scan:") :].strip()
+            break
+
+    scrub_in_progress = "scrub in progress" in scan_line
+    resilver_in_progress = "resilver in progress" in scan_line
+    last_scrub_unixtime = 0
+
+    match = re.search(
+        r"scrub repaired\s+.+?\s+on\s+([A-Z][a-z]{2}\s+[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})",
+        scan_line,
+    )
+    if match:
+        normalized = " ".join(match.group(1).split())
+        try:
+            parsed_dt = datetime.datetime.strptime(
+                normalized,
+                "%a %b %d %H:%M:%S %Y",
+            )
+            last_scrub_unixtime = int(parsed_dt.timestamp())
+        except ValueError:
+            last_scrub_unixtime = 0
+
+    return PoolScanStatus(
+        pool=pool,
+        scrub_in_progress=scrub_in_progress,
+        resilver_in_progress=resilver_in_progress,
+        last_scrub_unixtime=last_scrub_unixtime,
+    )
+
+
+_REPORTED_VDEV_CLASSES = ("data", "special", "cache", "logs", "dedup")
+_ALL_LIST_VDEV_CLASSES = frozenset(
+    {"special", "dedup", "logs", "cache", "spare", "spares"},
+)
+
+
+def parse_pool_list_capacity(
+    pool: str,
+    list_output: str,
+) -> Tuple[Optional[PoolCapacity], List[VdevClassCapacity]]:
+    """Parse pool and per-vdev-class capacity from ``zpool list -vHp`` output.
+
+    OpenZFS ``zpool list -vHp <pool>`` (without ``-o``) emits a uniform 10-column
+    tab-delimited layout for both pool and vdev rows:
+      name, size, alloc, free, ckpoint, expandsz, frag, cap, dedup, health
+    Class header lines (``special``, ``logs``, ``dedup``, ``cache``, ``spare``)
+    are space-separated rather than tab-delimited even under ``-H``.
+    """
+    pool_capacity: Optional[PoolCapacity] = None
+    current_class = "data"
+    class_totals: Dict[str, List[Tuple[int, int, int, Optional[float]]]] = {}
+
+    for raw_line in list_output.splitlines():
+        if not raw_line.strip():
+            continue
+
+        # Class headers are space-padded in OpenZFS even under `zpool list -vHp`:
+        # e.g. "special   -   -   -   -   -   -   -   -   -" or "cache"
+        stripped_tokens = raw_line.strip().split()
+        if stripped_tokens and stripped_tokens[0] in _ALL_LIST_VDEV_CLASSES:
+            token = stripped_tokens[0]
+            current_class = "spares" if token == "spare" else token
+            continue
+
+        leading_tabs = len(raw_line) - len(raw_line.lstrip("\t"))
+        parts = raw_line.lstrip("\t").split("\t")
+        if len(parts) < 8:
+            continue
+
+        non_empty_name = parts[0].strip()
+        tail = parts[1:]
+        # Standard 10-col OpenZFS layout after name:
+        #   0:size, 1:alloc, 2:free, 3:ckpoint, 4:expandsz, 5:frag, 6:cap, ...
+        size = _parse_optional_int(tail[0])
+        alloc = _parse_optional_int(tail[1])
+        free = _parse_optional_int(tail[2])
+        frag = _parse_optional_percent(tail[5])
+        cap = _parse_optional_percent(tail[6])
+
+        if leading_tabs == 0:
+            if (
+                non_empty_name == pool
+                and size is not None
+                and alloc is not None
+                and free is not None
+            ):
+                pool_capacity = PoolCapacity(
+                    pool=pool,
+                    size_bytes=size,
+                    allocated_bytes=alloc,
+                    free_bytes=free,
+                    capacity_percent=cap,
+                    fragmentation_percent=frag,
+                )
+                current_class = "data"
+            continue
+
+        if leading_tabs == 1:
+            if (
+                current_class in _REPORTED_VDEV_CLASSES
+                and size is not None
+                and size > 0
+                and alloc is not None
+                and free is not None
+            ):
+                class_totals.setdefault(current_class, []).append(
+                    (size, alloc, free, frag),
+                )
+
+    class_capacities: List[VdevClassCapacity] = []
+    for vdev_class in _REPORTED_VDEV_CLASSES:
+        entries = class_totals.get(vdev_class)
+        if not entries:
+            continue
+        total_size = sum(item[0] for item in entries)
+        total_alloc = sum(item[1] for item in entries)
+        total_free = sum(item[2] for item in entries)
+        if total_size <= 0:
+            continue
+        cap_pct = (total_alloc / total_size) * 100.0
+        frag_weighted_num = 0.0
+        frag_weighted_den = 0
+        for item_size, _, _, item_frag in entries:
+            if item_frag is not None:
+                frag_weighted_num += item_frag * item_size
+                frag_weighted_den += item_size
+        frag_pct = (
+            frag_weighted_num / frag_weighted_den if frag_weighted_den > 0 else None
+        )
+        class_capacities.append(
+            VdevClassCapacity(
+                pool=pool,
+                vdev_class=vdev_class,
+                size_bytes=total_size,
+                allocated_bytes=total_alloc,
+                free_bytes=total_free,
+                capacity_percent=cap_pct,
+                fragmentation_percent=frag_pct,
+            ),
+        )
+
+    return pool_capacity, class_capacities
+
+
+def parse_dataset_usage(pool: str, zfs_list_output: str) -> List[DatasetUsage]:
+    """Parse dataset usage from ``zfs list -Hp -r -t filesystem,volume``."""
+    datasets: List[DatasetUsage] = []
+    for raw_line in zfs_list_output.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        fields = line.split("\t")
+        if len(fields) < 9:
+            continue
+        name = fields[0].strip()
+        ds_type = fields[1].strip()
+        used = _parse_optional_int(fields[2])
+        avail = _parse_optional_int(fields[3])
+        refer = _parse_optional_int(fields[4])
+        if used is None or avail is None or refer is None:
+            continue
+        used_by_ds = _parse_optional_int(fields[5]) or 0
+        used_by_snaps = _parse_optional_int(fields[6]) or 0
+        ratio_raw = fields[7].strip().rstrip("x")
+        try:
+            compress_ratio = float(ratio_raw) if ratio_raw not in ("", "-") else 1.0
+        except ValueError:
+            compress_ratio = 1.0
+        quota = _parse_optional_int(fields[8]) or 0
+        datasets.append(
+            DatasetUsage(
+                pool=pool,
+                dataset=name,
+                dataset_type=ds_type,
+                used_bytes=used,
+                available_bytes=avail,
+                referenced_bytes=refer,
+                used_by_dataset_bytes=used_by_ds,
+                used_by_snapshots_bytes=used_by_snaps,
+                compress_ratio=compress_ratio,
+                quota_bytes=quota,
+            ),
+        )
+    return datasets
 
 
 def _prometheus_escape(value: str) -> str:
     return value.replace("\\", "\\\\").replace("\n", "\\n").replace('"', '\\"')
 
 
+def _format_labels(labels: Dict[str, str]) -> str:
+    return ",".join(
+        f'{key}="{_prometheus_escape(value)}"' for key, value in labels.items()
+    )
+
+
 def write_vdev_metrics(
     path: str,
     vdevs: Sequence[VdevHealth],
     collected_at: datetime.datetime,
+    scan_statuses: Sequence[PoolScanStatus] = (),
+    pool_capacities: Sequence[PoolCapacity] = (),
+    class_capacities: Sequence[VdevClassCapacity] = (),
+    datasets: Sequence[DatasetUsage] = (),
 ) -> None:
-    """Atomically publish ZFS vdev health for node exporter's textfile input."""
+    """Atomically publish ZFS health, capacity, and dataset metrics."""
     lines = [
         "# HELP proxmox_zfs_vdev_healthy Whether the ZFS vdev is in a healthy state.",
         "# TYPE proxmox_zfs_vdev_healthy gauge",
     ]
     for vdev in vdevs:
-        labels = {
-            "pool": vdev.pool,
-            "vdev": vdev.vdev,
-            "class": vdev.vdev_class,
-            "state": vdev.state,
-        }
-        rendered_labels = ",".join(
-            f'{key}="{_prometheus_escape(value)}"' for key, value in labels.items()
+        rendered_labels = _format_labels(
+            {
+                "pool": vdev.pool,
+                "vdev": vdev.vdev,
+                "class": vdev.vdev_class,
+                "state": vdev.state,
+            },
         )
         healthy = int(vdev.state in _HEALTHY_VDEV_STATES)
         lines.append(f"proxmox_zfs_vdev_healthy{{{rendered_labels}}} {healthy}")
+
+    vdevs_with_errors = [
+        vdev
+        for vdev in vdevs
+        if vdev.read_errors is not None
+        and vdev.write_errors is not None
+        and vdev.checksum_errors is not None
+    ]
+    if vdevs_with_errors:
+        lines.extend(
+            [
+                "# HELP proxmox_zfs_vdev_read_errors_total Standing ZFS vdev read errors reported by zpool status.",
+                "# TYPE proxmox_zfs_vdev_read_errors_total counter",
+            ],
+        )
+        for vdev in vdevs_with_errors:
+            lbl = _format_labels(
+                {"pool": vdev.pool, "vdev": vdev.vdev, "class": vdev.vdev_class},
+            )
+            lines.append(
+                f"proxmox_zfs_vdev_read_errors_total{{{lbl}}} {vdev.read_errors}",
+            )
+
+        lines.extend(
+            [
+                "# HELP proxmox_zfs_vdev_write_errors_total Standing ZFS vdev write errors reported by zpool status.",
+                "# TYPE proxmox_zfs_vdev_write_errors_total counter",
+            ],
+        )
+        for vdev in vdevs_with_errors:
+            lbl = _format_labels(
+                {"pool": vdev.pool, "vdev": vdev.vdev, "class": vdev.vdev_class},
+            )
+            lines.append(
+                f"proxmox_zfs_vdev_write_errors_total{{{lbl}}} {vdev.write_errors}",
+            )
+
+        lines.extend(
+            [
+                "# HELP proxmox_zfs_vdev_checksum_errors_total Standing ZFS vdev checksum errors reported by zpool status.",
+                "# TYPE proxmox_zfs_vdev_checksum_errors_total counter",
+            ],
+        )
+        for vdev in vdevs_with_errors:
+            lbl = _format_labels(
+                {"pool": vdev.pool, "vdev": vdev.vdev, "class": vdev.vdev_class},
+            )
+            lines.append(
+                f"proxmox_zfs_vdev_checksum_errors_total{{{lbl}}} {vdev.checksum_errors}",
+            )
+
+    if scan_statuses:
+        lines.extend(
+            [
+                "# HELP proxmox_zfs_scrub_in_progress Whether a ZFS scrub is currently running on the pool.",
+                "# TYPE proxmox_zfs_scrub_in_progress gauge",
+            ],
+        )
+        for scan in scan_statuses:
+            lbl = _format_labels({"pool": scan.pool})
+            lines.append(
+                f"proxmox_zfs_scrub_in_progress{{{lbl}}} {int(scan.scrub_in_progress)}",
+            )
+
+        lines.extend(
+            [
+                "# HELP proxmox_zfs_resilver_in_progress Whether a ZFS resilver is currently running on the pool.",
+                "# TYPE proxmox_zfs_resilver_in_progress gauge",
+            ],
+        )
+        for scan in scan_statuses:
+            lbl = _format_labels({"pool": scan.pool})
+            lines.append(
+                f"proxmox_zfs_resilver_in_progress{{{lbl}}} {int(scan.resilver_in_progress)}",
+            )
+
+        lines.extend(
+            [
+                "# HELP proxmox_zfs_last_scrub_unixtime_seconds Unix timestamp of the last completed ZFS scrub (0 if none).",
+                "# TYPE proxmox_zfs_last_scrub_unixtime_seconds gauge",
+            ],
+        )
+        for scan in scan_statuses:
+            lbl = _format_labels({"pool": scan.pool})
+            lines.append(
+                f"proxmox_zfs_last_scrub_unixtime_seconds{{{lbl}}} {scan.last_scrub_unixtime}",
+            )
+
+    if pool_capacities:
+        for metric_name, help_text, attr in (
+            (
+                "proxmox_zfs_pool_size_bytes",
+                "Total ZFS pool capacity in bytes.",
+                "size_bytes",
+            ),
+            (
+                "proxmox_zfs_pool_allocated_bytes",
+                "Allocated ZFS pool space in bytes.",
+                "allocated_bytes",
+            ),
+            (
+                "proxmox_zfs_pool_free_bytes",
+                "Free ZFS pool space in bytes.",
+                "free_bytes",
+            ),
+            (
+                "proxmox_zfs_pool_capacity_percent",
+                "ZFS pool capacity percentage used.",
+                "capacity_percent",
+            ),
+            (
+                "proxmox_zfs_pool_fragmentation_percent",
+                "ZFS pool fragmentation percentage.",
+                "fragmentation_percent",
+            ),
+        ):
+            metric_lines = []
+            for pool_cap in pool_capacities:
+                value = getattr(pool_cap, attr)
+                if value is None:
+                    continue
+                lbl = _format_labels({"pool": pool_cap.pool})
+                rendered_val = (
+                    f"{value:.2f}" if isinstance(value, float) else str(value)
+                )
+                metric_lines.append(f"{metric_name}{{{lbl}}} {rendered_val}")
+            if metric_lines:
+                lines.append(f"# HELP {metric_name} {help_text}")
+                lines.append(f"# TYPE {metric_name} gauge")
+                lines.extend(metric_lines)
+
+    if class_capacities:
+        for metric_name, help_text, attr in (
+            (
+                "proxmox_zfs_vdev_class_size_bytes",
+                "Total ZFS vdev allocation class size in bytes.",
+                "size_bytes",
+            ),
+            (
+                "proxmox_zfs_vdev_class_allocated_bytes",
+                "Allocated ZFS vdev allocation class space in bytes.",
+                "allocated_bytes",
+            ),
+            (
+                "proxmox_zfs_vdev_class_free_bytes",
+                "Free ZFS vdev allocation class space in bytes.",
+                "free_bytes",
+            ),
+            (
+                "proxmox_zfs_vdev_class_capacity_percent",
+                "ZFS vdev allocation class capacity percentage used.",
+                "capacity_percent",
+            ),
+            (
+                "proxmox_zfs_vdev_class_fragmentation_percent",
+                "ZFS vdev allocation class fragmentation percentage.",
+                "fragmentation_percent",
+            ),
+        ):
+            metric_lines = []
+            for cls_cap in class_capacities:
+                value = getattr(cls_cap, attr)
+                if value is None:
+                    continue
+                lbl = _format_labels(
+                    {"pool": cls_cap.pool, "class": cls_cap.vdev_class},
+                )
+                rendered_val = (
+                    f"{value:.2f}" if isinstance(value, float) else str(value)
+                )
+                metric_lines.append(f"{metric_name}{{{lbl}}} {rendered_val}")
+            if metric_lines:
+                lines.append(f"# HELP {metric_name} {help_text}")
+                lines.append(f"# TYPE {metric_name} gauge")
+                lines.extend(metric_lines)
+
+    if datasets:
+        for metric_name, help_text, attr in (
+            (
+                "proxmox_zfs_dataset_used_bytes",
+                "Total space used by the ZFS dataset and descendants in bytes.",
+                "used_bytes",
+            ),
+            (
+                "proxmox_zfs_dataset_available_bytes",
+                "Space available to the ZFS dataset in bytes.",
+                "available_bytes",
+            ),
+            (
+                "proxmox_zfs_dataset_referenced_bytes",
+                "Space referenced by the ZFS dataset in bytes.",
+                "referenced_bytes",
+            ),
+            (
+                "proxmox_zfs_dataset_used_by_dataset_bytes",
+                "Space used directly by the ZFS dataset in bytes.",
+                "used_by_dataset_bytes",
+            ),
+            (
+                "proxmox_zfs_dataset_used_by_snapshots_bytes",
+                "Space used by snapshots of the ZFS dataset in bytes.",
+                "used_by_snapshots_bytes",
+            ),
+            (
+                "proxmox_zfs_dataset_compress_ratio",
+                "Compression ratio achieved for the ZFS dataset.",
+                "compress_ratio",
+            ),
+            (
+                "proxmox_zfs_dataset_quota_bytes",
+                "Configured quota for the ZFS dataset in bytes (0 if none).",
+                "quota_bytes",
+            ),
+        ):
+            lines.append(f"# HELP {metric_name} {help_text}")
+            lines.append(f"# TYPE {metric_name} gauge")
+            for ds in datasets:
+                lbl = _format_labels(
+                    {"pool": ds.pool, "dataset": ds.dataset, "type": ds.dataset_type},
+                )
+                value = getattr(ds, attr)
+                rendered_val = (
+                    f"{value:.2f}" if isinstance(value, float) else str(value)
+                )
+                lines.append(f"{metric_name}{{{lbl}}} {rendered_val}")
 
     lines.extend(
         [
@@ -550,8 +1063,12 @@ class PoolChecker:
         self._log_scrub_status(pool)
 
     def _publish_vdev_metrics(self, pools: Sequence[str]) -> None:
-        """Collect current topology state without invoking maintenance."""
+        """Collect current topology, capacity, scan, and dataset state read-only."""
         vdevs: list[VdevHealth] = []
+        scan_statuses: list[PoolScanStatus] = []
+        pool_capacities: list[PoolCapacity] = []
+        class_capacities: list[VdevClassCapacity] = []
+        datasets: list[DatasetUsage] = []
         for pool in pools:
             result = self._run(["zpool", "status", "-p", "-P", pool])
             if result.returncode != 0:
@@ -559,14 +1076,66 @@ class PoolChecker:
                     f"zpool status failed for {pool}: {result.stderr.strip()}",
                 )
             vdevs.extend(parse_vdev_health(pool, result.stdout))
+            scan_statuses.append(parse_scan_status(pool, result.stdout))
+
+            list_result = self._run(["zpool", "list", "-vHp", pool])
+            if list_result.returncode == 0:
+                pool_cap, cls_caps = parse_pool_list_capacity(pool, list_result.stdout)
+                if pool_cap is not None:
+                    pool_capacities.append(pool_cap)
+                class_capacities.extend(cls_caps)
+            else:
+                _LOGGER.warning(
+                    "zpool list -vHp failed for %s: %s",
+                    pool,
+                    list_result.stderr.strip(),
+                )
+
+            ds_result = self._run(
+                [
+                    "zfs",
+                    "list",
+                    "-Hp",
+                    "-r",
+                    "-t",
+                    "filesystem,volume",
+                    "-o",
+                    "name,type,used,avail,refer,usedbydataset,usedbysnapshots,compressratio,quota",
+                    pool,
+                ],
+            )
+            if ds_result.returncode == 0:
+                datasets.extend(parse_dataset_usage(pool, ds_result.stdout))
+            else:
+                _LOGGER.warning(
+                    "zfs list failed for %s: %s",
+                    pool,
+                    ds_result.stderr.strip(),
+                )
+
         if self.config.dry_run:
             _LOGGER.info(
-                "[dry-run] would publish %s ZFS vdev health metrics",
+                "[dry-run] would publish %s ZFS vdev metrics and %s dataset metrics",
                 len(vdevs),
+                len(datasets),
             )
             return
-        write_vdev_metrics(self.config.prometheus_file, vdevs, self.config.now)
-        _LOGGER.info("Published health for %s ZFS vdevs", len(vdevs))
+        write_vdev_metrics(
+            self.config.prometheus_file,
+            vdevs,
+            self.config.now,
+            scan_statuses=scan_statuses,
+            pool_capacities=pool_capacities,
+            class_capacities=class_capacities,
+            datasets=datasets,
+        )
+        _LOGGER.info(
+            "Published health for %s ZFS vdevs, %s pools, %s classes, %s datasets",
+            len(vdevs),
+            len(pool_capacities),
+            len(class_capacities),
+            len(datasets),
+        )
 
     # ---------------------------------------------------------------------------
     # Notifications.
