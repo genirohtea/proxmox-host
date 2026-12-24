@@ -7,15 +7,15 @@ none of those properties should instead be polled from Toyota with a Prometheus 
 
 ## What it collects
 
-| Source     | Component                                     | Notes                                                                              |
-| ---------- | --------------------------------------------- | ---------------------------------------------------------------------------------- |
-| Host OS    | `prometheus.exporter.unix`                    | Embedded node_exporter; no separate package or port                                |
-| ZFS        | `zfs` collector                               | ARC hit/miss and per-pool I/O                                                      |
-| Scripts    | textfile collector                            | `/var/lib/node_exporter/textfile_collector`                                        |
-| Compute    | `proxmox-compute-metrics.timer` (15s)         | Host CPU freq/temp/C-states, RAPL/hwmon power, DRAM speed, GPU, and per-VM/LXC PSI |
-| Proxmox VE | `prometheus-pve-exporter` on `127.0.0.1:9221` | Guests, storages, quorum, and replication                                          |
-| Disk SMART | `smartctl_exporter` on `127.0.0.1:9633`       | Health, temperature, wear, errors, and device metadata                             |
-| Logs       | `loki.source.journal` + `rasdaemon`           | Proxmox services, ZED, kernel MCE/EDAC/PCIe/vfio/IOMMU, and decoded RAS events     |
+| Source     | Component                                     | Notes                                                                          |
+| ---------- | --------------------------------------------- | ------------------------------------------------------------------------------ |
+| Host OS    | `prometheus.exporter.unix`                    | Embedded node_exporter (`cpufreq`, `hwmon`, `thermal_zone`, `edac`, etc.)      |
+| ZFS        | `zfs` collector                               | ARC hit/miss and per-pool I/O                                                  |
+| Scripts    | textfile collector                            | `/var/lib/node_exporter/textfile_collector`                                    |
+| Compute    | `proxmox-compute-metrics.timer` (15s)         | Host C-states, root RAPL power, SMBIOS DRAM speed, GPU, and per-VM/LXC PSI     |
+| Proxmox VE | `prometheus-pve-exporter` on `127.0.0.1:9221` | Guests, storages, quorum, and replication                                      |
+| Disk SMART | `smartctl_exporter` on `127.0.0.1:9633`       | Health, temperature, wear, errors, and device metadata                         |
+| Logs       | `loki.source.journal` + `rasdaemon`           | Proxmox services, ZED, kernel MCE/EDAC/PCIe/vfio/IOMMU, and decoded RAS events |
 
 Every signal carries stable `host`, `site`, and `env` labels.
 
@@ -109,7 +109,9 @@ journalctl -u alloy -f
 
 ```promql
 up{host="watt"}
-rate(proxmox_host_power_energy_joules_total{host="watt", source="rapl"}[1m])
+node_cpu_scaling_frequency_hertz{host="watt"}
+node_hwmon_temp_celsius{host="watt"}
+rate(proxmox_host_rapl_energy_joules_total{host="watt"}[1m])
 avg by (state) (rate(proxmox_cpu_cstate_residency_seconds_total{host="watt"}[1m]))
 proxmox_host_dram_configured_speed_mts{host="watt"}
 ```
@@ -125,10 +127,10 @@ proxmox_host_dram_configured_speed_mts{host="watt"}
 The role runs prometheus-community's `smartctl_exporter` on loopback and Alloy scrapes it as `job="smartctl-exporter"`. The exporter owns physical-disk discovery and SMART metric parsing; zvol, loop, zram, and
 device-mapper nodes are excluded. The `disk_health` role is deliberately limited to email reports and scheduled self-tests.
 
-The root-run `proxmox-compute-metrics.timer` publishes metrics that Alloy's unprivileged `node_exporter` cannot collect directly or that require multi-way joins: per-VM/LXC cgroup v2 PSI, physical host GPU
-sysfs/hwmon metrics, root-readable RAPL energy counters and power limits (`/sys/class/powercap` is `0400 root:root` under CVE-2020-8694), non-GPU hwmon power/energy sensors, per-CPU frequency & scaling
-governors (`cpuinfo_cur_freq`/`scaling_cur_freq`), CPU thermal sensors (`coretemp`/`k10temp`/`zenpower`), per-CPU C-state residency (`cpuidle`) and Intel package C-states (`pmc_core`), and populated DRAM
-speeds/capacities (`dmidecode --type 17`, reported in MT/s; actual DDR clock frequency is `MT/s / 2` MHz).
+The root-run `proxmox-compute-metrics.timer` publishes only signals that Alloy's unprivileged `node_exporter` cannot collect: per-VM/LXC cgroup v2 PSI, physical host GPU sysfs/hwmon metrics, per-CPU C-state
+residency (`cpuidle`) and Intel package C-states (`pmc_core`), root-readable RAPL energy counters and power limits (`/sys/class/powercap` is `0400 root:root` under CVE-2020-8694), and populated DRAM
+speeds/capacities (`dmidecode --type 17`, reported in MT/s; actual DDR clock frequency is `MT/s / 2` MHz). CPU frequency/governor (`cpufreq`), CPU temperatures and non-GPU `hwmon` power/energy (`hwmon`,
+`thermal_zone`), and ECC memory error counts (`edac`) remain owned by Alloy's embedded `node_exporter`.
 
 The `zfs` role publishes vdev health every five minutes, while the embedded ZFS collector supplies pool state and performance metrics. The `ipmi_fan_control` role publishes fan RPM and zone duty through the
 node-exporter textfile collector because those BMC readings are outside smartctl_exporter's scope. It writes atomically through a temporary file and rename, so Alloy never scrapes a partial metric file.

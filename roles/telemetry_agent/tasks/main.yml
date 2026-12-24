@@ -17,7 +17,7 @@
     - name: "Install the SMART exporter"
       ansible.builtin.import_tasks: smartctl_exporter.yml
 
-    - name: "Install the Proxmox compute metrics collector (host CPU/power/DRAM/GPU and guest PSI)"
+    - name: "Install the Proxmox compute metrics collector (host C-state/RAPL/DRAM/GPU and guest PSI)"
       ansible.builtin.import_tasks: compute_metrics.yml
 
     - name: "Install rasdaemon for MCE/EDAC/PCIe hardware error logging"
