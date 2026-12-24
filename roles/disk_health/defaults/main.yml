@@ -3,5 +3,11 @@
 disk_health_on_calendar: "*-*-* 04:00:00"
 disk_health_email_recipient: root
 disk_health_enable_email: true
+disk_health_email_on_ok: false
 disk_health_enable_self_tests: true
 disk_health_log_file: /var/log/disk_health.log
+disk_health_baselines_file: /etc/disk_health/baselines.json
+# Per-disk cumulative counter baselines keyed by disk serial number (from
+# `lsblk -d -o SERIAL`). A baselined counter only warns if it rises above its
+# recorded baseline.
+disk_health_metric_baselines: {}

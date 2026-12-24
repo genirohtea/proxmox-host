@@ -25,6 +25,59 @@
     mode: "0755"
   become: true
 
+- name: "Validate disk health metric baselines shape"
+  ansible.builtin.assert:
+    that:
+      - disk_health_metric_baselines is mapping
+      - >-
+        (disk_health_metric_baselines.keys() | select('string') | map('trim') | unique | list | length)
+        == (disk_health_metric_baselines | length)
+    fail_msg: >-
+      disk_health_metric_baselines must be a mapping of unique string disk serials
+      to metric baseline mappings
+
+- name: "Validate disk health metric baseline entries"
+  ansible.builtin.assert:
+    that:
+      - item.key is string
+      - (item.key | trim | length) > 0
+      - item.value is mapping
+      - (item.value.keys() | list) is subset(_supported_metrics)
+      - >-
+        (item.value.values() | select('integer') | reject('boolean') | select('>=', 0) | list | length)
+        == (item.value | length)
+    fail_msg: >-
+      Invalid baseline entry for serial {{ item.key | to_json }}; keys must be in
+      {{ _supported_metrics | join(', ') }} with non-negative integer values
+  loop: "{{ disk_health_metric_baselines | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  vars:
+    _supported_metrics:
+      - media_integrity_errors
+      - offline_uncorrectable
+      - pending_sectors
+      - reallocated_sectors
+      - udma_crc_errors
+
+- name: "Create the disk health baselines directory"
+  ansible.builtin.file:
+    path: "{{ disk_health_baselines_file | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  become: true
+
+- name: "Install the disk health metric baselines"
+  ansible.builtin.copy:
+    content: "{{ disk_health_metric_baselines | to_nice_json }}\n"
+    dest: "{{ disk_health_baselines_file }}"
+    owner: root
+    group: root
+    mode: "0644"
+  become: true
+
 - name: "Install the disk health systemd service"
   ansible.builtin.template:
     src: disk_health.service.j2
