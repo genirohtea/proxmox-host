@@ -129,7 +129,8 @@ prometheus.remote_write "toyota" {
 // Logs -- same agent, same egress
 //
 // This is where Proxmox actually lives: pvedaemon, pve-firewall, qmeventd,
-// task logs, ZED events, and the kernel's vfio-pci and IOMMU messages.
+// task logs, ZED events, rasdaemon (decoded MCE/EDAC/PCIe hardware errors),
+// and the kernel's MCE, EDAC, vfio-pci, and IOMMU messages.
 // ---------------------------------------------------------------------------
 
 discovery.relabel "journal" {
@@ -148,6 +149,11 @@ discovery.relabel "journal" {
   rule {
     source_labels = ["__journal_syslog_identifier"]
     target_label  = "syslog_identifier"
+  }
+
+  rule {
+    source_labels = ["__journal__transport"]
+    target_label  = "transport"
   }
 }
 
