@@ -78,7 +78,7 @@ prometheus.remote_write "toyota" {
   endpoint {
     url = "{{ telemetry_agent_prometheus_push_url }}"
 
-    // Machine-to-machine, so NOT Authentik forward-auth -- an SSO redirect
+    // Machine-to-machine, so NOT Pocket ID OIDC -- an SSO redirect
     // would break the agent. Envoy validates the bearer value against a
     // per-client API-key map and sanitizes the Authorization header before the
     // request reaches Prometheus.
