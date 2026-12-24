@@ -1,0 +1,28 @@
+---
+# Installs rasdaemon so kernel MCE, EDAC (ECC memory), and PCIe error-reporting
+# tracepoint events are decoded and logged to journald, where Alloy ships them
+# to Loki.
+
+- name: "Install rasdaemon for hardware error (MCE/EDAC/PCIe) decoding"
+  ansible.builtin.package:
+    name: rasdaemon
+    state: present
+  become: true
+
+- name: "Check whether kernel tracefs is mounted"
+  ansible.builtin.stat:
+    path: /sys/kernel/tracing
+  register: telemetry_agent_tracefs
+
+- name: "Check whether debugfs tracing is mounted"
+  ansible.builtin.stat:
+    path: /sys/kernel/debug/tracing
+  register: telemetry_agent_debugfs_tracing
+
+- name: "Enable and start rasdaemon"
+  ansible.builtin.systemd:
+    name: rasdaemon.service
+    enabled: true
+    state: started
+  become: true
+  when: telemetry_agent_tracefs.stat.exists or telemetry_agent_debugfs_tracing.stat.exists

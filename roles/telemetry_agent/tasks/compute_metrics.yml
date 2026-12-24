@@ -1,6 +1,12 @@
 ---
-# Installs the read-only host GPU + per-VM/LXC cgroup v2 PSI textfile collector
-# scraped by Alloy's embedded node_exporter.
+# Installs the read-only host compute (CPU/power/DRAM/GPU) + per-VM/LXC cgroup
+# v2 PSI textfile collector scraped by Alloy's embedded node_exporter.
+
+- name: "Install dmidecode for SMBIOS DRAM speed discovery"
+  ansible.builtin.package:
+    name: dmidecode
+    state: present
+  become: true
 
 - name: "Create the node exporter textfile directory"
   ansible.builtin.file:

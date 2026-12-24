@@ -80,6 +80,9 @@ telemetry_agent_textfile_dir: "/var/lib/node_exporter/textfile_collector"
 telemetry_agent_compute_metrics_script: "/usr/local/bin/proxmox-compute-metrics"
 telemetry_agent_compute_metrics_file: "{{ telemetry_agent_textfile_dir }}/proxmox_compute.prom"
 telemetry_agent_compute_metrics_interval: "15s"
+# Decode kernel MCE, EDAC (ECC memory), and PCIe hardware errors into
+# journald so Alloy ships structured hardware-error logs to Loki.
+telemetry_agent_rasdaemon_enabled: true
 
 # SMART metrics use the upstream prometheus-community exporter. It runs as
 # root because smartctl requires raw disk access, but is reachable only by the
