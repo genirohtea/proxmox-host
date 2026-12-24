@@ -100,9 +100,9 @@ class VdevHealth:
     vdev: str
     vdev_class: str
     state: str
-    read_errors: Optional[int] = None
-    write_errors: Optional[int] = None
-    checksum_errors: Optional[int] = None
+    read_errors: int | None = None
+    write_errors: int | None = None
+    checksum_errors: int | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -123,8 +123,8 @@ class PoolCapacity:
     size_bytes: int
     allocated_bytes: int
     free_bytes: int
-    capacity_percent: Optional[float]
-    fragmentation_percent: Optional[float]
+    capacity_percent: float | None
+    fragmentation_percent: float | None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -137,7 +137,7 @@ class VdevClassCapacity:
     allocated_bytes: int
     free_bytes: int
     capacity_percent: float
-    fragmentation_percent: Optional[float]
+    fragmentation_percent: float | None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -375,7 +375,7 @@ _ALL_LIST_VDEV_CLASSES = frozenset(
 def parse_pool_list_capacity(
     pool: str,
     list_output: str,
-) -> Tuple[Optional[PoolCapacity], List[VdevClassCapacity]]:
+) -> tuple[PoolCapacity | None, list[VdevClassCapacity]]:
     """Parse pool and per-vdev-class capacity from ``zpool list -vHp`` output.
 
     OpenZFS ``zpool list -vHp <pool>`` (without ``-o``) emits a uniform 10-column
@@ -384,9 +384,9 @@ def parse_pool_list_capacity(
     Class header lines (``special``, ``logs``, ``dedup``, ``cache``, ``spare``)
     are space-separated rather than tab-delimited even under ``-H``.
     """
-    pool_capacity: Optional[PoolCapacity] = None
+    pool_capacity: PoolCapacity | None = None
     current_class = "data"
-    class_totals: Dict[str, List[Tuple[int, int, int, Optional[float]]]] = {}
+    class_totals: dict[str, list[tuple[int, int, int, float | None]]] = {}
 
     for raw_line in list_output.splitlines():
         if not raw_line.strip():
@@ -433,19 +433,19 @@ def parse_pool_list_capacity(
                 current_class = "data"
             continue
 
-        if leading_tabs == 1:
-            if (
-                current_class in _REPORTED_VDEV_CLASSES
-                and size is not None
-                and size > 0
-                and alloc is not None
-                and free is not None
-            ):
-                class_totals.setdefault(current_class, []).append(
-                    (size, alloc, free, frag),
-                )
+        if (
+            leading_tabs == 1
+            and current_class in _REPORTED_VDEV_CLASSES
+            and size is not None
+            and size > 0
+            and alloc is not None
+            and free is not None
+        ):
+            class_totals.setdefault(current_class, []).append(
+                (size, alloc, free, frag),
+            )
 
-    class_capacities: List[VdevClassCapacity] = []
+    class_capacities: list[VdevClassCapacity] = []
     for vdev_class in _REPORTED_VDEV_CLASSES:
         entries = class_totals.get(vdev_class)
         if not entries:
@@ -480,9 +480,9 @@ def parse_pool_list_capacity(
     return pool_capacity, class_capacities
 
 
-def parse_dataset_usage(pool: str, zfs_list_output: str) -> List[DatasetUsage]:
+def parse_dataset_usage(pool: str, zfs_list_output: str) -> list[DatasetUsage]:
     """Parse dataset usage from ``zfs list -Hp -r -t filesystem,volume``."""
-    datasets: List[DatasetUsage] = []
+    datasets: list[DatasetUsage] = []
     for raw_line in zfs_list_output.splitlines():
         line = raw_line.strip()
         if not line:
@@ -526,7 +526,7 @@ def _prometheus_escape(value: str) -> str:
     return value.replace("\\", "\\\\").replace("\n", "\\n").replace('"', '\\"')
 
 
-def _format_labels(labels: Dict[str, str]) -> str:
+def _format_labels(labels: dict[str, str]) -> str:
     return ",".join(
         f'{key}="{_prometheus_escape(value)}"' for key, value in labels.items()
     )
@@ -787,8 +787,10 @@ def write_vdev_metrics(
         [
             "# HELP proxmox_zfs_vdev_last_collection_timestamp_seconds Unix timestamp of the last ZFS vdev collection.",
             "# TYPE proxmox_zfs_vdev_last_collection_timestamp_seconds gauge",
-            "proxmox_zfs_vdev_last_collection_timestamp_seconds "
-            f"{int(collected_at.timestamp())}",
+            (
+                "proxmox_zfs_vdev_last_collection_timestamp_seconds "
+                f"{int(collected_at.timestamp())}"
+            ),
         ],
     )
     directory = os.path.dirname(path) or "."

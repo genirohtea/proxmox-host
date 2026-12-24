@@ -221,7 +221,7 @@ def load_baselines(path: str | None) -> dict[str, dict[str, int]]:
         ) from exc
 
     if not isinstance(raw, dict):
-        raise RuntimeError(
+        raise RuntimeError(  # noqa: TRY004
             f"Baselines file {resolved_path} must contain a JSON object",
         )
 
@@ -238,7 +238,7 @@ def load_baselines(path: str | None) -> dict[str, dict[str, int]]:
                 f"{normalized_serial!r}",
             )
         if not isinstance(entries, dict):
-            raise RuntimeError(
+            raise RuntimeError(  # noqa: TRY004
                 f"Baselines for serial {serial!r} must be a JSON object",
             )
         disk_baselines: dict[str, int] = {}

@@ -8,19 +8,17 @@ import types
 import unittest
 
 
+class _StubJsonSchema(types.ModuleType):
+    ValidationError = Exception
+
+
+class _StubYaml(types.ModuleType):
+    YAMLError = Exception
+
+
 _SCRIPT = pathlib.Path(__file__).parents[1] / "files" / "spinpid2.py"
-_JSONSCHEMA = types.ModuleType("jsonschema")
-setattr(_JSONSCHEMA, "ValidationError", Exception)
-sys.modules.setdefault(
-    "jsonschema",
-    _JSONSCHEMA,
-)
-_YAML = types.ModuleType("yaml")
-setattr(_YAML, "YAMLError", Exception)
-sys.modules.setdefault(
-    "yaml",
-    _YAML,
-)
+sys.modules.setdefault("jsonschema", _StubJsonSchema("jsonschema"))
+sys.modules.setdefault("yaml", _StubYaml("yaml"))
 _SPEC = importlib.util.spec_from_file_location("spinpid2", _SCRIPT)
 assert _SPEC is not None and _SPEC.loader is not None
 spinpid2 = importlib.util.module_from_spec(_SPEC)

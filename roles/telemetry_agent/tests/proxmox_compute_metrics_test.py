@@ -151,7 +151,7 @@ class ProxmoxComputeMetricsTest(unittest.TestCase):
             rendered = proxmox_compute_metrics.render_metrics(
                 [],
                 gpus,
-                datetime.datetime(2026, 8, 9, tzinfo=datetime.timezone.utc),
+                datetime.datetime(2026, 8, 9, tzinfo=datetime.UTC),
             )
             for needle in (
                 'proxmox_gpu_info{card="card0",driver="i915",pci_slot="0000:00:02.0",render_node="/dev/dri/renderD128"} 1',
