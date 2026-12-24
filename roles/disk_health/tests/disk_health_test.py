@@ -127,21 +127,17 @@ Media and Data Integrity Errors:   2
         output: str,
         returncode: int,
     ) -> "disk_health.DiskReport":
-        original_run = getattr(disk_health, "_run")
-        setattr(
+        with mock.patch.object(
             disk_health,
             "_run",
-            lambda _command: subprocess.CompletedProcess(
+            side_effect=lambda _command: subprocess.CompletedProcess(
                 [],
                 returncode,
                 stdout=output,
                 stderr="",
             ),
-        )
-        try:
+        ):
             return disk_health.inspect_disk(disk)
-        finally:
-            setattr(disk_health, "_run", original_run)
 
     def test_virtual_zvols_are_not_physical_disks(self) -> None:
         devices = {
@@ -164,21 +160,17 @@ Media and Data Integrity Errors:   2
                 {"name": "zd112", "type": "disk", "model": None, "size": 2},
             ],
         }
-        original_run = getattr(disk_health, "_run")
-        setattr(
+        with mock.patch.object(
             disk_health,
             "_run",
-            lambda _command: subprocess.CompletedProcess(
+            side_effect=lambda _command: subprocess.CompletedProcess(
                 [],
                 0,
                 stdout=json.dumps(devices),
                 stderr="",
             ),
-        )
-        try:
+        ):
             disks = disk_health.list_physical_disks()
-        finally:
-            setattr(disk_health, "_run", original_run)
         self.assertEqual([disk.path for disk in disks], ["/dev/nvme0n1", "/dev/sda"])
         self.assertEqual([disk.serial for disk in disks], ["SER-NVME", "SER-SDA"])
 

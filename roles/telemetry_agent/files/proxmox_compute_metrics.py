@@ -23,7 +23,7 @@ import re
 import shutil
 import subprocess
 import sys
-from typing import Dict, List, Optional, Sequence, Tuple
+from collections.abc import Sequence
 
 _DEFAULT_CGROUP_ROOT = "/sys/fs/cgroup"
 _DEFAULT_PVE_CONFIG_ROOT = "/etc/pve/local"
@@ -65,12 +65,12 @@ class GuestPressure:
     vmid: str
     guest_type: str  # "qemu" or "lxc"
     name: str
-    cpu_waiting_seconds: Optional[float] = None
-    cpu_stalled_seconds: Optional[float] = None
-    memory_waiting_seconds: Optional[float] = None
-    memory_stalled_seconds: Optional[float] = None
-    io_waiting_seconds: Optional[float] = None
-    io_stalled_seconds: Optional[float] = None
+    cpu_waiting_seconds: float | None = None
+    cpu_stalled_seconds: float | None = None
+    memory_waiting_seconds: float | None = None
+    memory_stalled_seconds: float | None = None
+    io_waiting_seconds: float | None = None
+    io_stalled_seconds: float | None = None
 
     @property
     def guest_id(self) -> str:
@@ -85,22 +85,22 @@ class GpuMetrics:
     driver: str
     pci_slot: str
     render_node: str = ""
-    utilization_ratio: Optional[float] = None
-    idle_residency_seconds: Optional[float] = None
-    frequency_actual_hertz: Optional[float] = None
-    frequency_max_hertz: Optional[float] = None
-    temperature_celsius: Optional[float] = None
-    power_watts: Optional[float] = None
-    power_limit_watts: Optional[float] = None
-    energy_joules_total: Optional[float] = None
-    memory_used_bytes: Optional[int] = None
-    memory_total_bytes: Optional[int] = None
-    sriov_vfs_configured: Optional[int] = None
-    sriov_vfs_total: Optional[int] = None
-    render_clients: Optional[int] = None
+    utilization_ratio: float | None = None
+    idle_residency_seconds: float | None = None
+    frequency_actual_hertz: float | None = None
+    frequency_max_hertz: float | None = None
+    temperature_celsius: float | None = None
+    power_watts: float | None = None
+    power_limit_watts: float | None = None
+    energy_joules_total: float | None = None
+    memory_used_bytes: int | None = None
+    memory_total_bytes: int | None = None
+    sriov_vfs_configured: int | None = None
+    sriov_vfs_total: int | None = None
+    render_clients: int | None = None
 
 
-def _read_text(path: str) -> Optional[str]:
+def _read_text(path: str) -> str | None:
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as handle:
             return handle.read().strip()
@@ -108,7 +108,7 @@ def _read_text(path: str) -> Optional[str]:
         return None
 
 
-def _read_int(path: str) -> Optional[int]:
+def _read_int(path: str) -> int | None:
     raw = _read_text(path)
     if raw is None:
         return None
@@ -118,7 +118,7 @@ def _read_int(path: str) -> Optional[int]:
         return None
 
 
-def _read_float(path: str) -> Optional[float]:
+def _read_float(path: str) -> float | None:
     raw = _read_text(path)
     if raw is None:
         return None
@@ -128,7 +128,7 @@ def _read_float(path: str) -> Optional[float]:
         return None
 
 
-def _first_float(paths: Sequence[str]) -> Optional[float]:
+def _first_float(paths: Sequence[str]) -> float | None:
     for path in paths:
         val = _read_float(path)
         if val is not None:
@@ -136,7 +136,7 @@ def _first_float(paths: Sequence[str]) -> Optional[float]:
     return None
 
 
-def _first_int(paths: Sequence[str]) -> Optional[int]:
+def _first_int(paths: Sequence[str]) -> int | None:
     for path in paths:
         val = _read_int(path)
         if val is not None:
@@ -144,10 +144,10 @@ def _first_int(paths: Sequence[str]) -> Optional[int]:
     return None
 
 
-def parse_pressure_file(content: str) -> Tuple[Optional[float], Optional[float]]:
+def parse_pressure_file(content: str) -> tuple[float | None, float | None]:
     """Parse Linux PSI file into ``(some_seconds, full_seconds)``."""
-    some_seconds: Optional[float] = None
-    full_seconds: Optional[float] = None
+    some_seconds: float | None = None
+    full_seconds: float | None = None
     for raw_line in content.splitlines():
         line = raw_line.strip()
         if not line:
@@ -196,9 +196,9 @@ def resolve_guest_name(
 def collect_guest_pressure(
     cgroup_root: str = _DEFAULT_CGROUP_ROOT,
     pve_config_root: str = _DEFAULT_PVE_CONFIG_ROOT,
-) -> List[GuestPressure]:
+) -> list[GuestPressure]:
     """Collect cgroup v2 PSI counters for running QEMU VMs and LXC containers."""
-    candidates: Dict[Tuple[str, str], str] = {}
+    candidates: dict[tuple[str, str], str] = {}
 
     qemu_slice = os.path.join(cgroup_root, "qemu.slice")
     if os.path.isdir(qemu_slice):
@@ -231,7 +231,7 @@ def collect_guest_pressure(
             if key not in candidates and os.path.isdir(path):
                 candidates[key] = path
 
-    results: List[GuestPressure] = []
+    results: list[GuestPressure] = []
     for (guest_type, vmid), cg_dir in sorted(
         candidates.items(),
         key=lambda item: (item[0][0], int(item[0][1])),
@@ -290,9 +290,9 @@ def _count_render_clients(proc_root: str, render_node_path: str) -> int:
     return len(pids)
 
 
-def _map_device_to_render_node(sys_drm_root: str) -> Dict[str, str]:
+def _map_device_to_render_node(sys_drm_root: str) -> dict[str, str]:
     """Map resolved ``card/device`` realpaths to DRM ``/dev/dri/render*`` paths."""
-    mapping: Dict[str, str] = {}
+    mapping: dict[str, str] = {}
     if not os.path.isdir(sys_drm_root):
         return mapping
     for entry in sorted(os.listdir(sys_drm_root)):
@@ -306,16 +306,16 @@ def _map_device_to_render_node(sys_drm_root: str) -> Dict[str, str]:
 
 def _read_gpu_hwmon(
     device_dir: str,
-) -> Tuple[Optional[float], Optional[float], Optional[float], Optional[float]]:
+) -> tuple[float | None, float | None, float | None, float | None]:
     """Read (temp_c, power_w, power_limit_w, energy_j) from device hwmon."""
     hwmon_root = os.path.join(device_dir, "hwmon")
     if not os.path.isdir(hwmon_root):
         return None, None, None, None
 
-    temp_c: Optional[float] = None
-    power_w: Optional[float] = None
-    power_limit_w: Optional[float] = None
-    energy_j: Optional[float] = None
+    temp_c: float | None = None
+    power_w: float | None = None
+    power_limit_w: float | None = None
+    energy_j: float | None = None
 
     for entry in sorted(os.listdir(hwmon_root)):
         hwmon_dir = os.path.join(hwmon_root, entry)
@@ -350,7 +350,7 @@ def _read_gpu_hwmon(
     return temp_c, power_w, power_limit_w, energy_j
 
 
-def _collect_nvidia_smi_gpus(existing_slots: Sequence[str]) -> List[GpuMetrics]:
+def _collect_nvidia_smi_gpus(existing_slots: Sequence[str]) -> list[GpuMetrics]:
     """Collect GPU metrics via nvidia-smi when NVIDIA proprietary driver is used."""
     nvidia_smi = shutil.which("nvidia-smi")
     if not nvidia_smi:
@@ -369,7 +369,7 @@ def _collect_nvidia_smi_gpus(existing_slots: Sequence[str]) -> List[GpuMetrics]:
         return []
 
     existing = {slot.lower() for slot in existing_slots}
-    gpus: List[GpuMetrics] = []
+    gpus: list[GpuMetrics] = []
     for raw_line in result.stdout.splitlines():
         parts = [field.strip() for field in raw_line.split(",")]
         if len(parts) < 10:
@@ -381,7 +381,7 @@ def _collect_nvidia_smi_gpus(existing_slots: Sequence[str]) -> List[GpuMetrics]:
         if bus_id in existing:
             continue
 
-        def _opt_float(token: str) -> Optional[float]:
+        def _opt_float(token: str) -> float | None:
             if not token or token in ("N/A", "[N/A]", "[Not Supported]"):
                 return None
             try:
@@ -432,10 +432,10 @@ def collect_gpu_metrics(
     sys_drm_root: str = _DEFAULT_SYS_DRM_ROOT,
     proc_root: str = _DEFAULT_PROC_ROOT,
     include_nvidia_smi: bool = True,
-) -> List[GpuMetrics]:
+) -> list[GpuMetrics]:
     """Collect physical GPU metrics from ``/sys/class/drm`` (and optional nvidia-smi)."""
-    gpus: List[GpuMetrics] = []
-    seen_slots: List[str] = []
+    gpus: list[GpuMetrics] = []
+    seen_slots: list[str] = []
     render_by_device = _map_device_to_render_node(sys_drm_root)
 
     if os.path.isdir(sys_drm_root):
@@ -549,7 +549,7 @@ def _prometheus_escape(value: str) -> str:
     return value.replace("\\", "\\\\").replace("\n", "\\n").replace('"', '\\"')
 
 
-def _format_labels(labels: Dict[str, str]) -> str:
+def _format_labels(labels: dict[str, str]) -> str:
     return ",".join(
         f'{key}="{_prometheus_escape(value)}"' for key, value in labels.items()
     )
@@ -561,7 +561,7 @@ def render_metrics(
     collected_at: datetime.datetime,
 ) -> str:
     """Render Prometheus textfile exposition lines."""
-    lines: List[str] = []
+    lines: list[str] = []
 
     guest_specs = (
         (
@@ -772,7 +772,7 @@ def write_metrics_atomic(path: str, content: str) -> None:
             os.unlink(tmp_path)
 
 
-def _parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Publish Proxmox host GPU and per-VM/LXC PSI Prometheus metrics.",
     )
@@ -809,14 +809,14 @@ def _parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
     guests = collect_guest_pressure(args.cgroup_root, args.pve_config_root)
     gpus = collect_gpu_metrics(args.sys_drm_root, args.proc_root)
     rendered = render_metrics(
         guests,
         gpus,
-        datetime.datetime.now(datetime.timezone.utc),
+        datetime.datetime.now(datetime.UTC),
     )
     if args.dry_run:
         sys.stdout.write(rendered)

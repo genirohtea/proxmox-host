@@ -7,7 +7,7 @@ import pathlib
 import subprocess
 import tempfile
 import unittest
-from typing import Callable, List, Sequence
+from collections.abc import Callable, Sequence
 from unittest import mock
 
 _SCRIPT = pathlib.Path(__file__).parents[1] / "files" / "zfs_pool_check.py"
@@ -58,7 +58,7 @@ errors: No known data errors
             zfs_pool_check.write_vdev_metrics(
                 str(path),
                 vdevs,
-                datetime.datetime(2026, 8, 9, tzinfo=datetime.timezone.utc),
+                datetime.datetime(2026, 8, 9, tzinfo=datetime.UTC),
             )
             output = path.read_text(encoding="utf-8")
         self.assertIn('vdev="mirror-0",class="data",state="DEGRADED"} 0', output)
@@ -69,23 +69,21 @@ errors: No known data errors
         )
 
     def test_parse_vdev_errors_and_scan_status(self) -> None:
-        status = "\n".join(
-            [
-                "  pool: rpool",
-                " state: ONLINE",
-                "  scan: scrub repaired 0B in 00:05:12 with 0 errors on Sun Aug  9 00:36:35 2026",
-                "config:",
-                "",
-                "        NAME                               STATE     READ WRITE CKSUM",
-                "        rpool                              ONLINE       0     0     0",
-                "          mirror-0                         ONLINE       0     0     0",
-                "            /dev/disk/by-id/nvme-a         ONLINE       1     2     3",
-                "            /dev/disk/by-id/nvme-b         ONLINE       0     0     0",
-                "        spares",
-                "          /dev/sdc                         AVAIL",
-                "",
-                "errors: No known data errors",
-            ],
+        status = (
+            "  pool: rpool\n"
+            " state: ONLINE\n"
+            "  scan: scrub repaired 0B in 00:05:12 with 0 errors on Sun Aug  9 00:36:35 2026\n"
+            "config:\n"
+            "\n"
+            "        NAME                               STATE     READ WRITE CKSUM\n"
+            "        rpool                              ONLINE       0     0     0\n"
+            "          mirror-0                         ONLINE       0     0     0\n"
+            "            /dev/disk/by-id/nvme-a         ONLINE       1     2     3\n"
+            "            /dev/disk/by-id/nvme-b         ONLINE       0     0     0\n"
+            "        spares\n"
+            "          /dev/sdc                         AVAIL\n"
+            "\n"
+            "errors: No known data errors"
         )
         vdevs = zfs_pool_check.parse_vdev_health("rpool", status)
         self.assertEqual(vdevs[1].read_errors, 1)
@@ -117,20 +115,18 @@ errors: No known data errors
         # Real OpenZFS `zpool list -vHp <pool>` format:
         # 10 tab-delimited columns (name,size,alloc,free,ckpoint,expandsz,frag,cap,dedup,health)
         # with space-separated class headers (`special`, `cache`, `spare`).
-        list_output = "\n".join(
-            [
-                "rpool\t1000000000\t400000000\t600000000\t-\t-\t12%\t40%\t1.00x\tONLINE",
-                "\tmirror-0\t800000000\t320000000\t480000000\t-\t-\t10%\t40%\t-\tONLINE",
-                "\t\t/dev/nvme0n1\t-\t-\t-\t-\t-\t-\t-\t-\tONLINE",
-                "\t\t/dev/nvme1n1\t-\t-\t-\t-\t-\t-\t-\t-\tONLINE",
-                "special  -  -  -  -  -  -  -  -  -",
-                "\tmirror-1\t200000000\t80000000\t120000000\t-\t-\t20%\t40%\t-\tONLINE",
-                "\t\t/dev/nvme2n1\t-\t-\t-\t-\t-\t-\t-\t-\tONLINE",
-                "cache  -  -  -  -  -  -  -  -  -",
-                "\t/dev/nvme3n1\t100000000\t50000000\t50000000\t-\t-\t-\t50%\t-\tONLINE",
-                "spare  -  -  -  -  -  -  -  -  -",
-                "\t/dev/nvme4n1\t800000000\t0\t800000000\t-\t-\t-\t0%\t-\tAVAIL",
-            ],
+        list_output = (
+            "rpool\t1000000000\t400000000\t600000000\t-\t-\t12%\t40%\t1.00x\tONLINE\n"
+            "\tmirror-0\t800000000\t320000000\t480000000\t-\t-\t10%\t40%\t-\tONLINE\n"
+            "\t\t/dev/nvme0n1\t-\t-\t-\t-\t-\t-\t-\t-\tONLINE\n"
+            "\t\t/dev/nvme1n1\t-\t-\t-\t-\t-\t-\t-\t-\tONLINE\n"
+            "special  -  -  -  -  -  -  -  -  -\n"
+            "\tmirror-1\t200000000\t80000000\t120000000\t-\t-\t20%\t40%\t-\tONLINE\n"
+            "\t\t/dev/nvme2n1\t-\t-\t-\t-\t-\t-\t-\t-\tONLINE\n"
+            "cache  -  -  -  -  -  -  -  -  -\n"
+            "\t/dev/nvme3n1\t100000000\t50000000\t50000000\t-\t-\t-\t50%\t-\tONLINE\n"
+            "spare  -  -  -  -  -  -  -  -  -\n"
+            "\t/dev/nvme4n1\t800000000\t0\t800000000\t-\t-\t-\t0%\t-\tAVAIL"
         )
         pool_cap, cls_caps = zfs_pool_check.parse_pool_list_capacity(
             "rpool",
@@ -154,11 +150,9 @@ errors: No known data errors
         )
         self.assertIsNone(cls_by_name["cache"].fragmentation_percent)
 
-        ds_output = "\n".join(
-            [
-                "rpool\tfilesystem\t400000000\t600000000\t1048576\t1048576\t0\t1.35x\tnone",
-                "rpool/data/vm-100-disk-0\tvolume\t100000000\t600000000\t80000000\t80000000\t20000000\t1.10x\t-",
-            ],
+        ds_output = (
+            "rpool\tfilesystem\t400000000\t600000000\t1048576\t1048576\t0\t1.35x\tnone\n"
+            "rpool/data/vm-100-disk-0\tvolume\t100000000\t600000000\t80000000\t80000000\t20000000\t1.10x\t-"
         )
         datasets = zfs_pool_check.parse_dataset_usage("rpool", ds_output)
         self.assertEqual(len(datasets), 2)
@@ -176,7 +170,7 @@ errors: No known data errors
             zfs_pool_check.write_vdev_metrics(
                 str(path),
                 vdevs,
-                datetime.datetime(2026, 8, 9, tzinfo=datetime.timezone.utc),
+                datetime.datetime(2026, 8, 9, tzinfo=datetime.UTC),
                 scan_statuses=scans,
                 pool_capacities=[pool_cap],
                 class_capacities=cls_caps,
@@ -262,8 +256,8 @@ class ZfsPoolCheckAlertsTest(unittest.TestCase):
         self,
         config: "zfs_pool_check.Config",
         fake_run: Callable[[Sequence[str]], subprocess.CompletedProcess],
-    ) -> List[email.message.Message]:
-        sent: List[email.message.Message] = []
+    ) -> list[email.message.Message]:
+        sent: list[email.message.Message] = []
 
         def fake_mail_forward(
             cmd: Sequence[str],
