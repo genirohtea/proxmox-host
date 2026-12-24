@@ -1,4 +1,4 @@
-"""Unit tests for Proxmox guest PSI and host GPU metrics collector."""
+"""Unit tests for Proxmox host compute and guest PSI metrics collector."""
 
 import datetime
 import importlib.util
@@ -163,116 +163,6 @@ class ProxmoxComputeMetricsTest(unittest.TestCase):
             ):
                 self.assertIn(needle, rendered)
 
-    def test_collect_cpu_frequencies_cpufreq_and_cpuinfo_fallback(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = pathlib.Path(tmp)
-            cpu_root = root / "cpu"
-            proc_root = root / "proc"
-
-            # cpu0 has root-only cpuinfo_cur_freq (preferred over scaling_cur_freq)
-            _write(cpu_root / "cpu0" / "cpufreq" / "cpuinfo_cur_freq", "3450000\n")
-            _write(cpu_root / "cpu0" / "cpufreq" / "scaling_cur_freq", "3200000\n")
-            _write(cpu_root / "cpu0" / "cpufreq" / "scaling_min_freq", "800000\n")
-            _write(cpu_root / "cpu0" / "cpufreq" / "scaling_max_freq", "4900000\n")
-            _write(cpu_root / "cpu0" / "cpufreq" / "scaling_governor", "schedutil\n")
-            _write(cpu_root / "cpu0" / "cpufreq" / "scaling_driver", "intel_pstate\n")
-
-            # cpu1 only exposes scaling_cur_freq
-            _write(cpu_root / "cpu1" / "cpufreq" / "scaling_cur_freq", "2100000\n")
-            _write(cpu_root / "cpu1" / "cpufreq" / "cpuinfo_min_freq", "800000\n")
-            _write(cpu_root / "cpu1" / "cpufreq" / "cpuinfo_max_freq", "4900000\n")
-            _write(cpu_root / "cpu1" / "cpufreq" / "scaling_governor", "powersave\n")
-            _write(cpu_root / "cpu1" / "cpufreq" / "scaling_driver", "intel_pstate\n")
-
-            freqs = proxmox_compute_metrics.collect_cpu_frequencies(
-                str(cpu_root),
-                str(proc_root),
-            )
-            self.assertEqual(len(freqs), 2)
-            self.assertEqual(freqs[0].cpu, "0")
-            self.assertEqual(freqs[0].frequency_hertz, 3_450_000_000.0)
-            self.assertEqual(freqs[0].min_hertz, 800_000_000.0)
-            self.assertEqual(freqs[0].max_hertz, 4_900_000_000.0)
-            self.assertEqual(freqs[0].governor, "schedutil")
-            self.assertEqual(freqs[0].driver, "intel_pstate")
-            self.assertEqual(freqs[1].cpu, "1")
-            self.assertEqual(freqs[1].frequency_hertz, 2_100_000_000.0)
-
-            # Fallback to /proc/cpuinfo when cpufreq sysfs is absent
-            _write(
-                proc_root / "cpuinfo",
-                "processor\t: 0\n"
-                "cpu MHz\t\t: 2800.500\n"
-                "\n"
-                "processor\t: 1\n"
-                "cpu MHz\t\t: 1400.250\n",
-            )
-            fallback = proxmox_compute_metrics.collect_cpu_frequencies(
-                str(root / "missing_cpu"),
-                str(proc_root),
-            )
-            self.assertEqual(len(fallback), 2)
-            self.assertAlmostEqual(
-                fallback[0].frequency_hertz or 0.0,
-                2_800_500_000.0,
-            )
-            self.assertAlmostEqual(
-                fallback[1].frequency_hertz or 0.0,
-                1_400_250_000.0,
-            )
-
-    def test_collect_cpu_temperatures_hwmon_and_thermal_fallback(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = pathlib.Path(tmp)
-            hwmon = root / "hwmon"
-            thermal = root / "thermal"
-
-            # Intel coretemp
-            _write(hwmon / "hwmon1" / "name", "coretemp\n")
-            _write(hwmon / "hwmon1" / "temp1_input", "51250\n")
-            _write(hwmon / "hwmon1" / "temp1_label", "Package id 0\n")
-            _write(hwmon / "hwmon1" / "temp1_max", "80000\n")
-            _write(hwmon / "hwmon1" / "temp1_crit", "100000\n")
-            _write(hwmon / "hwmon1" / "temp2_input", "48000\n")
-            _write(hwmon / "hwmon1" / "temp2_label", "Core 0\n")
-
-            # AMD k10temp
-            _write(hwmon / "hwmon2" / "name", "k10temp\n")
-            _write(hwmon / "hwmon2" / "temp1_input", "62500\n")
-            _write(hwmon / "hwmon2" / "temp1_label", "Tctl\n")
-
-            # Non-CPU hwmon should be ignored
-            _write(hwmon / "hwmon3" / "name", "nvme\n")
-            _write(hwmon / "hwmon3" / "temp1_input", "39000\n")
-
-            temps = proxmox_compute_metrics.collect_cpu_temperatures(
-                str(hwmon),
-                str(thermal),
-            )
-            self.assertEqual(len(temps), 3)
-            self.assertEqual(temps[0].chip, "coretemp")
-            self.assertEqual(temps[0].label, "Package id 0")
-            self.assertAlmostEqual(temps[0].temperature_celsius, 51.25)
-            self.assertAlmostEqual(temps[0].max_celsius or 0.0, 80.0)
-            self.assertAlmostEqual(temps[0].crit_celsius or 0.0, 100.0)
-            self.assertEqual(temps[2].chip, "k10temp")
-            self.assertEqual(temps[2].label, "Tctl")
-            self.assertAlmostEqual(temps[2].temperature_celsius, 62.5)
-
-            # Fallback to thermal_zone when CPU hwmon is missing
-            _write(thermal / "thermal_zone0" / "type", "x86_pkg_temp\n")
-            _write(thermal / "thermal_zone0" / "temp", "46000\n")
-            _write(thermal / "thermal_zone1" / "type", "iwlwifi_1\n")
-            _write(thermal / "thermal_zone1" / "temp", "35000\n")
-
-            fallback = proxmox_compute_metrics.collect_cpu_temperatures(
-                str(root / "empty_hwmon"),
-                str(thermal),
-            )
-            self.assertEqual(len(fallback), 1)
-            self.assertEqual(fallback[0].chip, "x86_pkg_temp")
-            self.assertAlmostEqual(fallback[0].temperature_celsius, 46.0)
-
     def test_collect_cpu_cstates_and_package_cstates(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -317,11 +207,9 @@ class ProxmoxComputeMetricsTest(unittest.TestCase):
             )
             self.assertAlmostEqual(slp_s0 or 0.0, 4.5)
 
-    def test_collect_host_power_rapl_and_non_gpu_hwmon(self) -> None:
+    def test_collect_rapl_power(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            root = pathlib.Path(tmp)
-            powercap = root / "powercap"
-            hwmon = root / "hwmon"
+            powercap = pathlib.Path(tmp) / "powercap"
 
             # Top-level controller dir has no energy_uj -> ignored
             (powercap / "intel-rapl").mkdir(parents=True)
@@ -335,55 +223,24 @@ class ProxmoxComputeMetricsTest(unittest.TestCase):
             _write(powercap / "intel-rapl:0:2" / "energy_uj", "1234567000\n")
             _write(powercap / "intel-rapl:0:2" / "constraint_0_power_limit_uw", "0\n")
 
-            # Non-GPU hwmon power + energy sensors
-            _write(hwmon / "hwmon4" / "name", "acpi_power_meter\n")
-            _write(hwmon / "hwmon4" / "power1_average", "84500000\n")
-            _write(hwmon / "hwmon4" / "power1_cap", "250000000\n")
-            _write(hwmon / "hwmon5" / "name", "amd_energy\n")
-            _write(hwmon / "hwmon5" / "energy1_input", "555000000\n")
-            _write(hwmon / "hwmon5" / "energy1_label", "Esocket0\n")
-
-            # GPU hwmon should be skipped (by driver name and by GPU PCI slot)
-            _write(hwmon / "hwmon6" / "name", "i915\n")
-            _write(hwmon / "hwmon6" / "energy1_input", "999999\n")
-            gpu_pci = root / "pci" / "0000:03:00.0"
-            gpu_pci.mkdir(parents=True)
-            _write(hwmon / "hwmon7" / "name", "custom_gpu_mon\n")
-            _write(hwmon / "hwmon7" / "power1_input", "40000000\n")
-            os.symlink(gpu_pci, hwmon / "hwmon7" / "device")
-
-            power = proxmox_compute_metrics.collect_host_power(
-                str(powercap),
-                str(hwmon),
-                gpu_pci_slots=["0000:03:00.0"],
-            )
-            by_zone = {(item.source, item.zone): item for item in power}
-            self.assertEqual(
-                set(by_zone.keys()),
-                {
-                    ("rapl", "intel-rapl:0"),
-                    ("rapl", "intel-rapl:0:2"),
-                    ("hwmon", "hwmon4:power1"),
-                    ("hwmon", "hwmon5:energy1"),
-                },
-            )
+            rapl_zones = proxmox_compute_metrics.collect_rapl_power(str(powercap))
+            by_zone = {item.zone: item for item in rapl_zones}
+            self.assertEqual(set(by_zone.keys()), {"intel-rapl:0", "intel-rapl:0:2"})
+            self.assertEqual(by_zone["intel-rapl:0"].name, "package-0")
             self.assertAlmostEqual(
-                by_zone[("rapl", "intel-rapl:0")].energy_joules_total or 0.0,
+                by_zone["intel-rapl:0"].energy_joules_total,
                 9876.54321,
             )
             self.assertAlmostEqual(
-                by_zone[("rapl", "intel-rapl:0")].power_limit_watts or 0.0,
+                by_zone["intel-rapl:0"].power_limit_watts or 0.0,
                 65.0,
             )
-            self.assertIsNone(by_zone[("rapl", "intel-rapl:0:2")].power_limit_watts)
+            self.assertEqual(by_zone["intel-rapl:0:2"].name, "dram")
             self.assertAlmostEqual(
-                by_zone[("hwmon", "hwmon4:power1")].power_watts or 0.0,
-                84.5,
+                by_zone["intel-rapl:0:2"].energy_joules_total,
+                1234.567,
             )
-            self.assertAlmostEqual(
-                by_zone[("hwmon", "hwmon5:energy1")].energy_joules_total or 0.0,
-                555.0,
-            )
+            self.assertIsNone(by_zone["intel-rapl:0:2"].power_limit_watts)
 
     def test_parse_dmidecode_memory_and_render_all_host_metrics(self) -> None:
         dmidecode_out = (
@@ -433,27 +290,6 @@ class ProxmoxComputeMetricsTest(unittest.TestCase):
             [],
             [],
             datetime.datetime(2026, 8, 9, tzinfo=datetime.UTC),
-            cpu_frequencies=[
-                proxmox_compute_metrics.CpuFrequency(
-                    cpu="0",
-                    frequency_hertz=3_450_000_000.0,
-                    min_hertz=800_000_000.0,
-                    max_hertz=4_900_000_000.0,
-                    governor="schedutil",
-                    driver="intel_pstate",
-                ),
-            ],
-            cpu_temperatures=[
-                proxmox_compute_metrics.CpuTemperature(
-                    hwmon="hwmon1",
-                    chip="coretemp",
-                    sensor="temp1",
-                    label="Package id 0",
-                    temperature_celsius=51.25,
-                    max_celsius=80.0,
-                    crit_celsius=100.0,
-                ),
-            ],
             cpu_cstates=[
                 proxmox_compute_metrics.CpuCstate(
                     cpu="0",
@@ -466,34 +302,23 @@ class ProxmoxComputeMetricsTest(unittest.TestCase):
                 proxmox_compute_metrics.PackageCstate(state="PC6", ticks=256),
             ],
             slp_s0_residency_seconds=4.5,
-            host_power=[
-                proxmox_compute_metrics.HostPowerMetric(
-                    source="rapl",
+            rapl_zones=[
+                proxmox_compute_metrics.RaplZoneMetric(
                     zone="intel-rapl:0",
                     name="package-0",
                     energy_joules_total=9876.54321,
                     power_limit_watts=65.0,
                 ),
-                proxmox_compute_metrics.HostPowerMetric(
-                    source="hwmon",
-                    zone="hwmon4:power1",
-                    name="acpi_power_meter:power1",
-                    power_watts=84.5,
-                ),
             ],
             dram_modules=dimms,
         )
         for expected in (
-            'proxmox_cpu_frequency_hertz{cpu="0"} 3450000000',
-            'proxmox_cpu_scaling_governor_info{cpu="0",governor="schedutil",driver="intel_pstate"} 1',
-            'proxmox_cpu_temperature_celsius{hwmon="hwmon1",chip="coretemp",sensor="temp1",label="Package id 0"} 51.25',
             'proxmox_cpu_cstate_residency_seconds_total{cpu="0",state="C6"} 12.500000',
             'proxmox_cpu_cstate_entries_total{cpu="0",state="C6"} 900',
             'proxmox_cpu_package_cstate_residency_ticks_total{state="PC6"} 256',
             "proxmox_cpu_slp_s0_residency_seconds_total 4.500000",
-            'proxmox_host_power_energy_joules_total{source="rapl",zone="intel-rapl:0",name="package-0"} 9876.543210',
-            'proxmox_host_power_limit_watts{source="rapl",zone="intel-rapl:0",name="package-0"} 65.000',
-            'proxmox_host_power_watts{source="hwmon",zone="hwmon4:power1",name="acpi_power_meter:power1"} 84.500',
+            'proxmox_host_rapl_energy_joules_total{zone="intel-rapl:0",name="package-0"} 9876.543210',
+            'proxmox_host_rapl_power_limit_watts{zone="intel-rapl:0",name="package-0"} 65.000',
             'proxmox_host_dram_configured_speed_mts{locator="DIMMA1",bank_locator="BANK 0",type="DDR5"} 4800',
             'proxmox_host_dram_rated_speed_mts{locator="DIMMA1",bank_locator="BANK 0",type="DDR5"} 5600',
             'proxmox_host_dram_size_bytes{locator="DIMMA1",bank_locator="BANK 0",type="DDR5"} 34359738368',

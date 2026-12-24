@@ -3,19 +3,22 @@
 
 Reads kernel sysfs/cgroup/debugfs/SMBIOS interfaces read-only and atomically
 writes a Prometheus textfile for Grafana Alloy's embedded node_exporter
-textfile collector:
+textfile collector. Deliberately limits itself to signals that Alloy's
+unprivileged ``node_exporter`` cannot collect (CPU frequency/governor, CPU
+temperatures, and non-GPU ``hwmon`` power/energy are already exported by
+Alloy's ``cpufreq``, ``hwmon``, and ``thermal_zone`` collectors):
 
   * Per-VM (qemu) and per-LXC (lxc) Pressure Stall Information (CPU, memory,
     and I/O) from cgroup v2 ``*.pressure`` counters.
   * Physical host GPU metrics (Intel i915/xe including SR-IOV PFs, AMD amdgpu,
     and optional NVIDIA via nvidia-smi): idle residency / utilization, clock
     frequency, power/energy, temperature, VRAM, SR-IOV VFs, and render clients.
-  * Host CPU frequency & governor (``cpufreq`` with ``/proc/cpuinfo`` fallback),
-    CPU temperature (``coretemp``/``k10temp``/``zenpower``/``x86_pkg_temp``),
-    core C-state residency (``cpuidle``), Intel package C-state residency
-    (``pmc_core``), host power/energy (root-readable RAPL ``powercap`` domains
-    and non-GPU ``hwmon`` power/energy sensors), and populated DRAM speed and
-    capacity (SMBIOS Type 17 via ``dmidecode``).
+  * Core C-state residency (``cpuidle``) and Intel package C-state residency
+    (``pmc_core``).
+  * Root-readable RAPL energy counters and power limits (``/sys/class/powercap``
+    is ``0400 root:root`` under CVE-2020-8694).
+  * Populated DRAM configured/rated speeds and capacities (SMBIOS Type 17 via
+    ``dmidecode``).
 
 Pure Python standard library; safe to run on a 15s systemd timer.
 """
@@ -36,8 +39,6 @@ _DEFAULT_CGROUP_ROOT = "/sys/fs/cgroup"
 _DEFAULT_PVE_CONFIG_ROOT = "/etc/pve/local"
 _DEFAULT_SYS_DRM_ROOT = "/sys/class/drm"
 _DEFAULT_SYS_CPU_ROOT = "/sys/devices/system/cpu"
-_DEFAULT_SYS_HWMON_ROOT = "/sys/class/hwmon"
-_DEFAULT_SYS_THERMAL_ROOT = "/sys/class/thermal"
 _DEFAULT_SYS_POWERCAP_ROOT = "/sys/class/powercap"
 _DEFAULT_PMC_CORE_ROOT = "/sys/kernel/debug/pmc_core"
 _DEFAULT_PROC_ROOT = "/proc"
@@ -62,18 +63,6 @@ _IGNORED_DRM_DRIVERS = frozenset(
         "vmwgfx",
     },
 )
-_CPU_TEMP_HWMON_DRIVERS = frozenset(
-    {
-        "coretemp",
-        "cpu_thermal",
-        "k10temp",
-        "soc_thermal",
-        "zenpower",
-        "zenpower3",
-    },
-)
-_CPU_THERMAL_ZONE_TYPES = frozenset({"cpu-thermal", "x86_pkg_temp"})
-_GPU_HWMON_DRIVERS = frozenset({"amdgpu", "i915", "nouveau", "radeon", "xe"})
 _SIZE_UNIT_BYTES = {
     "kb": 1024,
     "kib": 1024,
@@ -105,9 +94,6 @@ _LXC_DIR_RE = re.compile(r"^(\d+)$")
 _PRESSURE_TOTAL_RE = re.compile(r"\btotal=(\d+)\b")
 _CPU_DIR_RE = re.compile(r"^cpu(\d+)$")
 _CPUIDLE_STATE_RE = re.compile(r"^state(\d+)$")
-_TEMP_INPUT_RE = re.compile(r"^temp(\d+)_input$")
-_POWER_SENSOR_RE = re.compile(r"^power(\d+)_(average|input)$")
-_ENERGY_SENSOR_RE = re.compile(r"^energy(\d+)_input$")
 _PACKAGE_CSTATE_RE = re.compile(
     r"^Package\s+(C\d+\w*)\s*:\s*(0x[0-9a-fA-F]+|\d+)\b",
     re.IGNORECASE,
@@ -159,31 +145,6 @@ class GpuMetrics:
 
 
 @dataclasses.dataclass(frozen=True)
-class CpuFrequency:
-    """Frequency and scaling governor telemetry for one logical CPU."""
-
-    cpu: str
-    frequency_hertz: float | None = None
-    min_hertz: float | None = None
-    max_hertz: float | None = None
-    governor: str = ""
-    driver: str = ""
-
-
-@dataclasses.dataclass(frozen=True)
-class CpuTemperature:
-    """CPU thermal sensor reading from hwmon or thermal_zone."""
-
-    hwmon: str
-    chip: str
-    sensor: str
-    label: str
-    temperature_celsius: float
-    max_celsius: float | None = None
-    crit_celsius: float | None = None
-
-
-@dataclasses.dataclass(frozen=True)
 class CpuCstate:
     """Core C-state idle residency counter for one logical CPU."""
 
@@ -202,14 +163,12 @@ class PackageCstate:
 
 
 @dataclasses.dataclass(frozen=True)
-class HostPowerMetric:
-    """Host-level power/energy telemetry from RAPL powercap or hwmon."""
+class RaplZoneMetric:
+    """RAPL energy and power-limit telemetry from ``/sys/class/powercap``."""
 
-    source: str
     zone: str
     name: str
-    energy_joules_total: float | None = None
-    power_watts: float | None = None
+    energy_joules_total: float
     power_limit_watts: float | None = None
 
 
@@ -686,176 +645,6 @@ def _iter_cpu_dirs(sys_cpu_root: str) -> list[tuple[str, str]]:
     return [(cpu_id, path) for _, cpu_id, path in cpus]
 
 
-def _collect_cpuinfo_frequencies(proc_root: str) -> list[CpuFrequency]:
-    """Fallback CPU frequency parser reading ``cpu MHz`` from ``/proc/cpuinfo``."""
-    text = _read_text(os.path.join(proc_root, "cpuinfo"))
-    if not text:
-        return []
-    results: list[CpuFrequency] = []
-    current_cpu: str | None = None
-    current_mhz: float | None = None
-
-    def _flush() -> None:
-        if current_cpu is not None and current_mhz is not None:
-            results.append(
-                CpuFrequency(
-                    cpu=current_cpu,
-                    frequency_hertz=current_mhz * 1_000_000.0,
-                ),
-            )
-
-    for raw_line in text.splitlines():
-        line = raw_line.strip()
-        if not line:
-            _flush()
-            current_cpu = None
-            current_mhz = None
-            continue
-        key, sep, value = line.partition(":")
-        if not sep:
-            continue
-        key_norm = key.strip().lower()
-        val_norm = value.strip()
-        if key_norm == "processor":
-            if current_cpu is not None:
-                _flush()
-                current_mhz = None
-            current_cpu = val_norm
-        elif key_norm == "cpu mhz":
-            try:
-                current_mhz = float(val_norm)
-            except ValueError:
-                current_mhz = None
-    _flush()
-    return results
-
-
-def collect_cpu_frequencies(
-    sys_cpu_root: str = _DEFAULT_SYS_CPU_ROOT,
-    proc_root: str = _DEFAULT_PROC_ROOT,
-) -> list[CpuFrequency]:
-    """Collect per-CPU frequency and governor from sysfs cpufreq or /proc/cpuinfo."""
-    results: list[CpuFrequency] = []
-    for cpu_id, cpu_dir in _iter_cpu_dirs(sys_cpu_root):
-        cpufreq_dir = os.path.join(cpu_dir, "cpufreq")
-        if not os.path.isdir(cpufreq_dir):
-            continue
-        # cpuinfo_cur_freq is 0400 root:root and reflects actual hardware clock
-        # on drivers where scaling_cur_freq only tracks the target frequency.
-        cur_khz = _first_float(
-            [
-                os.path.join(cpufreq_dir, "cpuinfo_cur_freq"),
-                os.path.join(cpufreq_dir, "scaling_cur_freq"),
-            ],
-        )
-        min_khz = _first_float(
-            [
-                os.path.join(cpufreq_dir, "scaling_min_freq"),
-                os.path.join(cpufreq_dir, "cpuinfo_min_freq"),
-            ],
-        )
-        max_khz = _first_float(
-            [
-                os.path.join(cpufreq_dir, "scaling_max_freq"),
-                os.path.join(cpufreq_dir, "cpuinfo_max_freq"),
-            ],
-        )
-        governor = _read_text(os.path.join(cpufreq_dir, "scaling_governor")) or ""
-        driver = _read_text(os.path.join(cpufreq_dir, "scaling_driver")) or ""
-        if cur_khz is None and min_khz is None and max_khz is None and not governor:
-            continue
-        results.append(
-            CpuFrequency(
-                cpu=cpu_id,
-                frequency_hertz=cur_khz * 1000.0 if cur_khz is not None else None,
-                min_hertz=min_khz * 1000.0 if min_khz is not None else None,
-                max_hertz=max_khz * 1000.0 if max_khz is not None else None,
-                governor=governor,
-                driver=driver,
-            ),
-        )
-    if results:
-        return results
-    return _collect_cpuinfo_frequencies(proc_root)
-
-
-def collect_cpu_temperatures(
-    sys_hwmon_root: str = _DEFAULT_SYS_HWMON_ROOT,
-    sys_thermal_root: str = _DEFAULT_SYS_THERMAL_ROOT,
-) -> list[CpuTemperature]:
-    """Collect CPU package and core temperatures from hwmon (or thermal_zone fallback)."""
-    temps: list[CpuTemperature] = []
-    if os.path.isdir(sys_hwmon_root):
-        for entry in sorted(os.listdir(sys_hwmon_root)):
-            hwmon_dir = os.path.join(sys_hwmon_root, entry)
-            if not os.path.isdir(hwmon_dir):
-                continue
-            chip = (_read_text(os.path.join(hwmon_dir, "name")) or "").lower()
-            if chip not in _CPU_TEMP_HWMON_DRIVERS:
-                continue
-            sensor_ids: list[int] = []
-            for filename in os.listdir(hwmon_dir):
-                match = _TEMP_INPUT_RE.match(filename)
-                if match:
-                    sensor_ids.append(int(match.group(1)))
-            for sensor_num in sorted(sensor_ids):
-                raw_temp = _read_float(
-                    os.path.join(hwmon_dir, f"temp{sensor_num}_input"),
-                )
-                if raw_temp is None:
-                    continue
-                sensor = f"temp{sensor_num}"
-                label = (
-                    _read_text(os.path.join(hwmon_dir, f"temp{sensor_num}_label"))
-                    or sensor
-                )
-                raw_max = _read_float(
-                    os.path.join(hwmon_dir, f"temp{sensor_num}_max"),
-                )
-                raw_crit = _read_float(
-                    os.path.join(hwmon_dir, f"temp{sensor_num}_crit"),
-                )
-                temps.append(
-                    CpuTemperature(
-                        hwmon=entry,
-                        chip=chip,
-                        sensor=sensor,
-                        label=label,
-                        temperature_celsius=raw_temp / 1000.0,
-                        max_celsius=raw_max / 1000.0 if raw_max is not None else None,
-                        crit_celsius=(
-                            raw_crit / 1000.0 if raw_crit is not None else None
-                        ),
-                    ),
-                )
-
-    if temps or not os.path.isdir(sys_thermal_root):
-        return temps
-
-    for entry in sorted(os.listdir(sys_thermal_root)):
-        if not entry.startswith("thermal_zone"):
-            continue
-        zone_dir = os.path.join(sys_thermal_root, entry)
-        if not os.path.isdir(zone_dir):
-            continue
-        zone_type = _read_text(os.path.join(zone_dir, "type")) or ""
-        if zone_type not in _CPU_THERMAL_ZONE_TYPES:
-            continue
-        raw_temp = _read_float(os.path.join(zone_dir, "temp"))
-        if raw_temp is None:
-            continue
-        temps.append(
-            CpuTemperature(
-                hwmon=entry,
-                chip=zone_type,
-                sensor="temp",
-                label=zone_type,
-                temperature_celsius=raw_temp / 1000.0,
-            ),
-        )
-    return temps
-
-
 def collect_cpu_cstates(
     sys_cpu_root: str = _DEFAULT_SYS_CPU_ROOT,
 ) -> list[CpuCstate]:
@@ -943,118 +732,42 @@ def collect_package_cstates(
     return pkg_states, slp_s0_seconds
 
 
-def collect_host_power(
+def collect_rapl_power(
     sys_powercap_root: str = _DEFAULT_SYS_POWERCAP_ROOT,
-    sys_hwmon_root: str = _DEFAULT_SYS_HWMON_ROOT,
-    gpu_pci_slots: Sequence[str] = (),
-) -> list[HostPowerMetric]:
-    """Collect root-readable RAPL energy/limits and non-GPU hwmon power sensors."""
-    metrics: list[HostPowerMetric] = []
+) -> list[RaplZoneMetric]:
+    """Collect root-readable RAPL energy counters and limits from ``/sys/class/powercap``.
 
-    if os.path.isdir(sys_powercap_root):
-        for entry in sorted(os.listdir(sys_powercap_root)):
-            zone_dir = os.path.join(sys_powercap_root, entry)
-            if not os.path.isdir(zone_dir):
-                continue
-            energy_uj = _read_int(os.path.join(zone_dir, "energy_uj"))
-            if energy_uj is None or energy_uj < 0:
-                continue
-            name = _read_text(os.path.join(zone_dir, "name")) or entry
-            limit_uw = _read_int(
-                os.path.join(zone_dir, "constraint_0_power_limit_uw"),
-            )
-            metrics.append(
-                HostPowerMetric(
-                    source="rapl",
-                    zone=entry,
-                    name=name,
-                    energy_joules_total=energy_uj / 1_000_000.0,
-                    power_limit_watts=(
-                        limit_uw / 1_000_000.0
-                        if limit_uw is not None and limit_uw > 0
-                        else None
-                    ),
+    Linux restricts ``energy_uj`` to ``0400 root:root`` (CVE-2020-8694), so
+    Alloy's unprivileged ``node_exporter`` cannot scrape RAPL without loosening
+    sysfs permissions. Reading RAPL here preserves ``0400 root:root``.
+    """
+    metrics: list[RaplZoneMetric] = []
+    if not os.path.isdir(sys_powercap_root):
+        return metrics
+
+    for entry in sorted(os.listdir(sys_powercap_root)):
+        zone_dir = os.path.join(sys_powercap_root, entry)
+        if not os.path.isdir(zone_dir):
+            continue
+        energy_uj = _read_int(os.path.join(zone_dir, "energy_uj"))
+        if energy_uj is None or energy_uj < 0:
+            continue
+        name = _read_text(os.path.join(zone_dir, "name")) or entry
+        limit_uw = _read_int(
+            os.path.join(zone_dir, "constraint_0_power_limit_uw"),
+        )
+        metrics.append(
+            RaplZoneMetric(
+                zone=entry,
+                name=name,
+                energy_joules_total=energy_uj / 1_000_000.0,
+                power_limit_watts=(
+                    limit_uw / 1_000_000.0
+                    if limit_uw is not None and limit_uw > 0
+                    else None
                 ),
-            )
-
-    gpu_slots = {slot.lower() for slot in gpu_pci_slots}
-    if os.path.isdir(sys_hwmon_root):
-        for entry in sorted(os.listdir(sys_hwmon_root)):
-            hwmon_dir = os.path.join(sys_hwmon_root, entry)
-            if not os.path.isdir(hwmon_dir):
-                continue
-            chip = (_read_text(os.path.join(hwmon_dir, "name")) or entry).lower()
-            if chip in _GPU_HWMON_DRIVERS:
-                continue
-            dev_link = os.path.join(hwmon_dir, "device")
-            if os.path.exists(dev_link):
-                dev_slot = os.path.basename(os.path.realpath(dev_link)).lower()
-                if dev_slot in gpu_slots:
-                    continue
-
-            power_ids: set[int] = set()
-            energy_ids: set[int] = set()
-            for filename in os.listdir(hwmon_dir):
-                power_match = _POWER_SENSOR_RE.match(filename)
-                if power_match:
-                    power_ids.add(int(power_match.group(1)))
-                    continue
-                energy_match = _ENERGY_SENSOR_RE.match(filename)
-                if energy_match:
-                    energy_ids.add(int(energy_match.group(1)))
-
-            for sensor_num in sorted(power_ids):
-                raw_power = _first_float(
-                    [
-                        os.path.join(hwmon_dir, f"power{sensor_num}_average"),
-                        os.path.join(hwmon_dir, f"power{sensor_num}_input"),
-                    ],
-                )
-                if raw_power is None:
-                    continue
-                raw_limit = _first_float(
-                    [
-                        os.path.join(hwmon_dir, f"power{sensor_num}_cap"),
-                        os.path.join(hwmon_dir, f"power{sensor_num}_max"),
-                    ],
-                )
-                label = (
-                    _read_text(os.path.join(hwmon_dir, f"power{sensor_num}_label"))
-                    or f"power{sensor_num}"
-                )
-                metrics.append(
-                    HostPowerMetric(
-                        source="hwmon",
-                        zone=f"{entry}:power{sensor_num}",
-                        name=f"{chip}:{label}",
-                        power_watts=raw_power / 1_000_000.0,
-                        power_limit_watts=(
-                            raw_limit / 1_000_000.0
-                            if raw_limit is not None and raw_limit > 0
-                            else None
-                        ),
-                    ),
-                )
-
-            for sensor_num in sorted(energy_ids):
-                raw_energy = _read_int(
-                    os.path.join(hwmon_dir, f"energy{sensor_num}_input"),
-                )
-                if raw_energy is None or raw_energy < 0:
-                    continue
-                label = (
-                    _read_text(os.path.join(hwmon_dir, f"energy{sensor_num}_label"))
-                    or f"energy{sensor_num}"
-                )
-                metrics.append(
-                    HostPowerMetric(
-                        source="hwmon",
-                        zone=f"{entry}:energy{sensor_num}",
-                        name=f"{chip}:{label}",
-                        energy_joules_total=raw_energy / 1_000_000.0,
-                    ),
-                )
-
+            ),
+        )
     return metrics
 
 
@@ -1198,12 +911,10 @@ def render_metrics(
     gpus: Sequence[GpuMetrics],
     collected_at: datetime.datetime,
     *,
-    cpu_frequencies: Sequence[CpuFrequency] = (),
-    cpu_temperatures: Sequence[CpuTemperature] = (),
     cpu_cstates: Sequence[CpuCstate] = (),
     package_cstates: Sequence[PackageCstate] = (),
     slp_s0_residency_seconds: float | None = None,
-    host_power: Sequence[HostPowerMetric] = (),
+    rapl_zones: Sequence[RaplZoneMetric] = (),
     dram_modules: Sequence[DramModule] = (),
 ) -> str:
     """Render Prometheus textfile exposition lines."""
@@ -1391,87 +1102,6 @@ def render_metrics(
                 lines.append(f"# TYPE {metric_name} {metric_type}")
                 lines.extend(samples)
 
-    if cpu_frequencies:
-        cpu_freq_specs = (
-            (
-                "proxmox_cpu_frequency_hertz",
-                "Current CPU frequency in hertz (preferring root-readable cpuinfo_cur_freq).",
-                "frequency_hertz",
-            ),
-            (
-                "proxmox_cpu_frequency_min_hertz",
-                "Minimum configured CPU scaling frequency in hertz.",
-                "min_hertz",
-            ),
-            (
-                "proxmox_cpu_frequency_max_hertz",
-                "Maximum configured CPU scaling frequency in hertz.",
-                "max_hertz",
-            ),
-        )
-        for metric_name, help_text, attr in cpu_freq_specs:
-            samples = []
-            for cpu_freq in cpu_frequencies:
-                val = getattr(cpu_freq, attr)
-                if val is None:
-                    continue
-                lbl = _format_labels({"cpu": cpu_freq.cpu})
-                samples.append(f"{metric_name}{{{lbl}}} {val:.0f}")
-            if samples:
-                lines.append(f"# HELP {metric_name} {help_text}")
-                lines.append(f"# TYPE {metric_name} gauge")
-                lines.extend(samples)
-
-        gov_samples = [
-            f"proxmox_cpu_scaling_governor_info{{{_format_labels({'cpu': cpu_freq.cpu, 'governor': cpu_freq.governor, 'driver': cpu_freq.driver})}}} 1"
-            for cpu_freq in cpu_frequencies
-            if cpu_freq.governor
-        ]
-        if gov_samples:
-            lines.append(
-                "# HELP proxmox_cpu_scaling_governor_info Active Linux cpufreq scaling governor and driver per CPU.",
-            )
-            lines.append("# TYPE proxmox_cpu_scaling_governor_info gauge")
-            lines.extend(gov_samples)
-
-    if cpu_temperatures:
-        cpu_temp_specs = (
-            (
-                "proxmox_cpu_temperature_celsius",
-                "CPU temperature in degrees Celsius.",
-                "temperature_celsius",
-            ),
-            (
-                "proxmox_cpu_temperature_max_celsius",
-                "CPU sensor maximum temperature threshold in degrees Celsius.",
-                "max_celsius",
-            ),
-            (
-                "proxmox_cpu_temperature_crit_celsius",
-                "CPU sensor critical temperature threshold in degrees Celsius.",
-                "crit_celsius",
-            ),
-        )
-        for metric_name, help_text, attr in cpu_temp_specs:
-            samples = []
-            for sensor in cpu_temperatures:
-                val = getattr(sensor, attr)
-                if val is None:
-                    continue
-                lbl = _format_labels(
-                    {
-                        "hwmon": sensor.hwmon,
-                        "chip": sensor.chip,
-                        "sensor": sensor.sensor,
-                        "label": sensor.label,
-                    },
-                )
-                samples.append(f"{metric_name}{{{lbl}}} {val:.2f}")
-            if samples:
-                lines.append(f"# HELP {metric_name} {help_text}")
-                lines.append(f"# TYPE {metric_name} gauge")
-                lines.extend(samples)
-
     if cpu_cstates:
         residency_samples = []
         entry_samples = []
@@ -1518,48 +1148,28 @@ def render_metrics(
             ],
         )
 
-    if host_power:
-        power_specs = (
-            (
-                "proxmox_host_power_energy_joules_total",
-                "counter",
-                "Cumulative host energy consumption in joules (RAPL powercap and non-GPU hwmon); use rate() for watts.",
-                "energy_joules_total",
-                "{:.6f}",
-            ),
-            (
-                "proxmox_host_power_watts",
-                "gauge",
-                "Instantaneous or averaged host power draw in watts from non-GPU hwmon sensors.",
-                "power_watts",
-                "{:.3f}",
-            ),
-            (
-                "proxmox_host_power_limit_watts",
-                "gauge",
-                "Configured host power limit/cap in watts (RAPL constraint 0 or hwmon cap).",
-                "power_limit_watts",
-                "{:.3f}",
-            ),
+    if rapl_zones:
+        lines.append(
+            "# HELP proxmox_host_rapl_energy_joules_total Cumulative RAPL energy consumption in joules per powercap zone; use rate() for watts.",
         )
-        for metric_name, metric_type, help_text, attr, fmt in power_specs:
-            samples = []
-            for item in host_power:
-                val = getattr(item, attr)
-                if val is None:
-                    continue
-                lbl = _format_labels(
-                    {
-                        "source": item.source,
-                        "zone": item.zone,
-                        "name": item.name,
-                    },
-                )
-                samples.append(f"{metric_name}{{{lbl}}} {fmt.format(val)}")
-            if samples:
-                lines.append(f"# HELP {metric_name} {help_text}")
-                lines.append(f"# TYPE {metric_name} {metric_type}")
-                lines.extend(samples)
+        lines.append("# TYPE proxmox_host_rapl_energy_joules_total counter")
+        for item in rapl_zones:
+            lbl = _format_labels({"zone": item.zone, "name": item.name})
+            lines.append(
+                f"proxmox_host_rapl_energy_joules_total{{{lbl}}} {item.energy_joules_total:.6f}",
+            )
+
+        limit_samples = [
+            f"proxmox_host_rapl_power_limit_watts{{{_format_labels({'zone': item.zone, 'name': item.name})}}} {item.power_limit_watts:.3f}"
+            for item in rapl_zones
+            if item.power_limit_watts is not None
+        ]
+        if limit_samples:
+            lines.append(
+                "# HELP proxmox_host_rapl_power_limit_watts Configured RAPL constraint 0 power limit in watts per powercap zone.",
+            )
+            lines.append("# TYPE proxmox_host_rapl_power_limit_watts gauge")
+            lines.extend(limit_samples)
 
     if dram_modules:
         dram_specs = (
@@ -1627,7 +1237,7 @@ def write_metrics_atomic(path: str, content: str) -> None:
 
 def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Publish Proxmox host compute (CPU/power/DRAM/GPU) and per-VM/LXC PSI Prometheus metrics.",
+        description="Publish Proxmox host compute (C-state/RAPL/DRAM/GPU) and per-VM/LXC PSI Prometheus metrics.",
     )
     parser.add_argument(
         "--prometheus-file",
@@ -1653,16 +1263,6 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--sys-cpu-root",
         default=_DEFAULT_SYS_CPU_ROOT,
         help="Path to /sys/devices/system/cpu.",
-    )
-    parser.add_argument(
-        "--sys-hwmon-root",
-        default=_DEFAULT_SYS_HWMON_ROOT,
-        help="Path to /sys/class/hwmon.",
-    )
-    parser.add_argument(
-        "--sys-thermal-root",
-        default=_DEFAULT_SYS_THERMAL_ROOT,
-        help="Path to /sys/class/thermal.",
     )
     parser.add_argument(
         "--sys-powercap-root",
@@ -1691,29 +1291,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
     guests = collect_guest_pressure(args.cgroup_root, args.pve_config_root)
     gpus = collect_gpu_metrics(args.sys_drm_root, args.proc_root)
-    cpu_frequencies = collect_cpu_frequencies(args.sys_cpu_root, args.proc_root)
-    cpu_temperatures = collect_cpu_temperatures(
-        args.sys_hwmon_root,
-        args.sys_thermal_root,
-    )
     cpu_cstates = collect_cpu_cstates(args.sys_cpu_root)
     package_cstates, slp_s0_seconds = collect_package_cstates(args.pmc_core_root)
-    host_power = collect_host_power(
-        args.sys_powercap_root,
-        args.sys_hwmon_root,
-        gpu_pci_slots=[gpu.pci_slot for gpu in gpus],
-    )
+    rapl_zones = collect_rapl_power(args.sys_powercap_root)
     dram_modules = collect_dram_modules()
     rendered = render_metrics(
         guests,
         gpus,
         datetime.datetime.now(datetime.UTC),
-        cpu_frequencies=cpu_frequencies,
-        cpu_temperatures=cpu_temperatures,
         cpu_cstates=cpu_cstates,
         package_cstates=package_cstates,
         slp_s0_residency_seconds=slp_s0_seconds,
-        host_power=host_power,
+        rapl_zones=rapl_zones,
         dram_modules=dram_modules,
     )
     if args.dry_run:
