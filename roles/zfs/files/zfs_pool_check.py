@@ -20,9 +20,15 @@ It sends email notifications through Proxmox's
 ``proxmox-mail-forward`` helper (so they reach whatever the Proxmox
 notification system is configured to use):
 
+  * An unhealthy pool/vdev alert whenever any pool is not ``ONLINE``, any
+    vdev is not in a healthy state (``ONLINE``/``AVAIL``/``INUSE``), or
+    ``zpool status`` fails. Sent on every daily run until resolved.
   * A scrub alert whenever the most recently completed scrub repaired data or
     reported errors. This is de-duplicated via a small state file so the daily
     run does not re-send the same alert until a new scrub completes.
+
+When all pools and vdevs are healthy and no new scrub repairs or errors are
+detected, no email is sent.
 
 The script is intended to be run once per day from a systemd timer, but it is
 idempotent and safe to run more often.
@@ -191,7 +197,8 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     """
     parser = argparse.ArgumentParser(
         description="Check ZFS pool health and run scheduled maintenance "
-        "(autotrim/autoexpand and scrubs), emailing scrub-repair alerts.",
+        "(autotrim/autoexpand and scrubs), emailing unhealthy pool/vdev "
+        "and scrub-repair alerts.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument("--version", action="version", version=VERSION)
@@ -831,6 +838,7 @@ class PoolChecker:
         self._state = self._load_state()
 
         # Notifications accumulated during the run and sent at the end.
+        self._health_alerts: list[str] = []
         self._scrub_alerts: list[str] = []
 
     # ---------------------------------------------------------------------------
@@ -986,15 +994,36 @@ class PoolChecker:
             )
 
     def _log_health(self, pool: str) -> None:
-        """Logs pool health/size/free/capacity (ERROR when not ONLINE)."""
-        health = self._pool_property("health", pool)
+        """Logs pool health/size/free/capacity and records unhealthy pools."""
+        health = self._pool_property("health", pool) or "UNKNOWN"
         size, free_space, capacity = self._list_stats(pool)
-        message = "%s: Health=%s, Size=%s, Free=%s, Capacity=%s"
-        args = (pool, health, size, free_space, capacity)
+        formatted = (
+            f"{pool}: Health={health}, Size={size}, Free={free_space}, "
+            f"Capacity={capacity}"
+        )
         if health != "ONLINE":
-            _LOGGER.error(message, *args)
+            _LOGGER.error("%s", formatted)
+            self._health_alerts.append(formatted)
         else:
-            _LOGGER.info(message, *args)
+            _LOGGER.info("%s", formatted)
+
+    def _check_vdev_health(self, pool: str) -> None:
+        """Logs and records unhealthy vdevs via ``zpool status -p -P``."""
+        result = self._run(["zpool", "status", "-p", "-P", pool])
+        if result.returncode != 0:
+            detail = result.stderr.strip() or f"exit status {result.returncode}"
+            _LOGGER.error("zpool status failed for %s: %s", pool, detail)
+            self._health_alerts.append(f"{pool}: zpool status failed: {detail}")
+            return
+
+        for vdev in parse_vdev_health(pool, result.stdout):
+            if vdev.state not in _HEALTHY_VDEV_STATES:
+                alert = (
+                    f"{pool}: vdev {vdev.vdev} (class={vdev.vdev_class}) "
+                    f"is {vdev.state}"
+                )
+                _LOGGER.error("Unhealthy ZFS vdev: %s", alert)
+                self._health_alerts.append(alert)
 
     def _list_stats(self, pool: str) -> list[str]:
         """Returns ``[size, free, capacity]`` from a single ``zpool list`` call."""
@@ -1059,6 +1088,7 @@ class PoolChecker:
         self._check_autotrim(pool)
         self._check_autoexpand(pool)
         self._log_health(pool)
+        self._check_vdev_health(pool)
         self._maybe_scrub(pool)
         self._log_scrub_status(pool)
 
@@ -1141,7 +1171,16 @@ class PoolChecker:
     # Notifications.
     # ---------------------------------------------------------------------------
     def _send_notifications(self) -> None:
-        """Emails a scrub alert when repaired data or errors are detected."""
+        """Emails alerts for unhealthy pools/vdevs and scrub repairs/errors."""
+        if self._health_alerts:
+            body = (
+                f"Unhealthy ZFS pool or vdev detected on {self._hostname}:"
+                "\n\n" + "\n".join(self._health_alerts) + "\n"
+            )
+            self._send_email(
+                f"[ZFS] unhealthy pool/vdev on {self._hostname}",
+                body,
+            )
         if self._scrub_alerts:
             body = (
                 f"A ZFS scrub repaired data or reported errors on {self._hostname}:"

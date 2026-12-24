@@ -1,10 +1,14 @@
 """Focused tests for ZFS vdev Prometheus reporting."""
 
 import datetime
+import email
 import importlib.util
 import pathlib
+import subprocess
 import tempfile
 import unittest
+from typing import Callable, List, Sequence
+from unittest import mock
 
 _SCRIPT = pathlib.Path(__file__).parents[1] / "files" / "zfs_pool_check.py"
 _SPEC = importlib.util.spec_from_file_location("zfs_pool_check", _SCRIPT)
@@ -196,6 +200,370 @@ errors: No known data errors
             'proxmox_zfs_dataset_quota_bytes{pool="rpool",dataset="rpool",type="filesystem"} 0',
         ):
             self.assertIn(expected, output)
+
+
+class ZfsPoolCheckAlertsTest(unittest.TestCase):
+    """Verify email alerting behavior for pool/vdev health and scrub results."""
+
+    @staticmethod
+    def _config(
+        tmpdir: str,
+        *,
+        email_enabled: bool = True,
+        dry_run: bool = False,
+        metrics_only: bool = False,
+    ) -> "zfs_pool_check.Config":
+        root = pathlib.Path(tmpdir)
+        return zfs_pool_check.Config(
+            log_file=str(root / "zfs_pool_check.log"),
+            console=False,
+            dry_run=dry_run,
+            pools=None,
+            email_enabled=email_enabled,
+            mail_forward_bin="/fake/proxmox-mail-forward",
+            state_file=str(root / "state.json"),
+            prometheus_file=str(root / "zfs.prom"),
+            metrics_only=metrics_only,
+            now=datetime.datetime(2026, 12, 23, 3, 0, 0),
+        )
+
+    @staticmethod
+    def _status_output(
+        *,
+        pool: str = "tank",
+        pool_state: str = "ONLINE",
+        scan_line: str = (
+            "scrub repaired 0B in 00:05:12 with 0 errors on Sat Dec 19 03:05:12 2026"
+        ),
+        config_lines: Sequence[str] = (
+            "        tank                         ONLINE       0     0     0",
+            "          mirror-0                   ONLINE       0     0     0",
+            "            /dev/disk/by-id/disk-a   ONLINE       0     0     0",
+            "            /dev/disk/by-id/disk-b   ONLINE       0     0     0",
+            "        spares",
+            "          /dev/sdc                   AVAIL",
+        ),
+    ) -> str:
+        return "\n".join(
+            [
+                f"  pool: {pool}",
+                f" state: {pool_state}",
+                f"  scan: {scan_line}",
+                "config:",
+                "",
+                "        NAME                         STATE     READ WRITE CKSUM",
+                *config_lines,
+                "",
+                "errors: No known data errors",
+            ],
+        )
+
+    def _run_checker(
+        self,
+        config: "zfs_pool_check.Config",
+        fake_run: Callable[[Sequence[str]], subprocess.CompletedProcess],
+    ) -> List[email.message.Message]:
+        sent: List[email.message.Message] = []
+
+        def fake_mail_forward(
+            cmd: Sequence[str],
+            *,
+            input: bytes = b"",
+            capture_output: bool = True,
+            check: bool = False,
+        ) -> subprocess.CompletedProcess:
+            del capture_output, check
+            self.assertEqual(list(cmd), ["/fake/proxmox-mail-forward"])
+            sent.append(email.message_from_bytes(input))
+            return subprocess.CompletedProcess(cmd, 0, stdout=b"", stderr=b"")
+
+        with (
+            mock.patch.object(
+                zfs_pool_check.PoolChecker,
+                "_run",
+                side_effect=fake_run,
+            ),
+            mock.patch.object(
+                zfs_pool_check.subprocess,
+                "run",
+                side_effect=fake_mail_forward,
+            ),
+        ):
+            zfs_pool_check.PoolChecker(config).run()
+        return sent
+
+    def _make_fake_run(
+        self,
+        *,
+        pool: str = "tank",
+        pool_health: str = "ONLINE",
+        status_stdout: str,
+        status_returncode: int = 0,
+        status_stderr: str = "",
+        scrub_status_stdout: str = "",
+    ) -> Callable[[Sequence[str]], subprocess.CompletedProcess]:
+        scrub_out = scrub_status_stdout or status_stdout
+
+        def fake_run(cmd: Sequence[str]) -> subprocess.CompletedProcess:
+            args = list(cmd)
+            if args == ["zpool", "list", "-H", "-o", "name"]:
+                return subprocess.CompletedProcess(
+                    args,
+                    0,
+                    stdout=f"{pool}\n",
+                    stderr="",
+                )
+            if args == ["zpool", "get", "-H", "-o", "value", "autotrim", pool]:
+                return subprocess.CompletedProcess(args, 0, stdout="on\n", stderr="")
+            if args == ["zpool", "get", "-H", "-o", "value", "autoexpand", pool]:
+                return subprocess.CompletedProcess(args, 0, stdout="on\n", stderr="")
+            if args == ["zpool", "get", "-H", "-o", "value", "health", pool]:
+                return subprocess.CompletedProcess(
+                    args,
+                    0,
+                    stdout=f"{pool_health}\n",
+                    stderr="",
+                )
+            if args == ["zpool", "list", "-H", "-o", "size,free,capacity", pool]:
+                return subprocess.CompletedProcess(
+                    args,
+                    0,
+                    stdout="1.81T\t900G\t50%\n",
+                    stderr="",
+                )
+            if args == ["zpool", "status", "-p", "-P", pool]:
+                return subprocess.CompletedProcess(
+                    args,
+                    status_returncode,
+                    stdout=status_stdout,
+                    stderr=status_stderr,
+                )
+            if args == ["zpool", "status", pool]:
+                return subprocess.CompletedProcess(args, 0, stdout=scrub_out, stderr="")
+            if args == ["zpool", "list", "-vHp", pool]:
+                return subprocess.CompletedProcess(
+                    args,
+                    0,
+                    stdout=(
+                        f"{pool}\t1000000000\t400000000\t600000000\t-\t-\t"
+                        f"12%\t40%\t1.00x\t{pool_health}\n"
+                    ),
+                    stderr="",
+                )
+            if args == [
+                "zfs",
+                "list",
+                "-Hp",
+                "-r",
+                "-t",
+                "filesystem,volume",
+                "-o",
+                "name,type,used,avail,refer,usedbydataset,usedbysnapshots,compressratio,quota",
+                pool,
+            ]:
+                return subprocess.CompletedProcess(
+                    args,
+                    0,
+                    stdout=(
+                        f"{pool}\tfilesystem\t400000000\t600000000\t"
+                        "1048576\t1048576\t0\t1.00x\tnone\n"
+                    ),
+                    stderr="",
+                )
+            raise AssertionError(f"Unexpected command: {args}")
+
+        return fake_run
+
+    def test_healthy_pool_and_clean_scrub_sends_no_email(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            status = self._status_output()
+            sent = self._run_checker(
+                self._config(tmpdir),
+                self._make_fake_run(status_stdout=status),
+            )
+            self.assertEqual(sent, [])
+
+    def test_non_online_pool_sends_unhealthy_email(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            status = self._status_output(
+                pool_state="DEGRADED",
+                config_lines=(
+                    "        tank                         DEGRADED     0     0     0",
+                    "          mirror-0                   DEGRADED     0     0     0",
+                    "            /dev/disk/by-id/disk-a   ONLINE       0     0     0",
+                    "            /dev/disk/by-id/disk-b   FAULTED      2     0     0",
+                ),
+            )
+            with self.assertLogs("zfs_pool_check", level="ERROR"):
+                sent = self._run_checker(
+                    self._config(tmpdir),
+                    self._make_fake_run(pool_health="DEGRADED", status_stdout=status),
+                )
+            self.assertEqual(len(sent), 1)
+            self.assertIn("[ZFS] unhealthy pool/vdev on ", sent[0]["Subject"])
+            body = sent[0].get_payload()
+            self.assertIn(
+                "tank: Health=DEGRADED, Size=1.81T, Free=900G, Capacity=50%",
+                body,
+            )
+            self.assertIn("tank: vdev mirror-0 (class=data) is DEGRADED", body)
+            self.assertIn(
+                "tank: vdev /dev/disk/by-id/disk-b (class=data) is FAULTED",
+                body,
+            )
+
+    def test_online_pool_with_unhealthy_vdev_sends_unhealthy_email(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            status = self._status_output(
+                pool_state="ONLINE",
+                config_lines=(
+                    "        tank                         ONLINE       0     0     0",
+                    "          mirror-0                   ONLINE       0     0     0",
+                    "            /dev/disk/by-id/disk-a   ONLINE       0     0     0",
+                    "            /dev/disk/by-id/disk-b   ONLINE       0     0     0",
+                    "        cache",
+                    "          /dev/nvme0n1               OFFLINE      0     0     0",
+                ),
+            )
+            with self.assertLogs("zfs_pool_check", level="ERROR"):
+                sent = self._run_checker(
+                    self._config(tmpdir),
+                    self._make_fake_run(pool_health="ONLINE", status_stdout=status),
+                )
+            self.assertEqual(len(sent), 1)
+            self.assertIn("[ZFS] unhealthy pool/vdev on ", sent[0]["Subject"])
+            body = sent[0].get_payload()
+            self.assertNotIn("Health=ONLINE", body)
+            self.assertIn(
+                "tank: vdev /dev/nvme0n1 (class=cache) is OFFLINE",
+                body,
+            )
+
+    def test_zpool_status_failure_sends_unhealthy_email(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            clean_scrub = self._status_output()
+            with self.assertLogs("zfs_pool_check", level="ERROR"):
+                sent = self._run_checker(
+                    self._config(tmpdir),
+                    self._make_fake_run(
+                        pool_health="ONLINE",
+                        status_stdout="",
+                        status_returncode=1,
+                        status_stderr="cannot open 'tank': no such pool",
+                        scrub_status_stdout=clean_scrub,
+                    ),
+                )
+            self.assertEqual(len(sent), 1)
+            self.assertIn("[ZFS] unhealthy pool/vdev on ", sent[0]["Subject"])
+            self.assertIn(
+                "tank: zpool status failed: cannot open 'tank': no such pool",
+                sent[0].get_payload(),
+            )
+
+    def test_unhealthy_pool_alerts_repeat_on_subsequent_runs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            status = self._status_output(
+                pool_state="FAULTED",
+                config_lines=(
+                    "        tank                         FAULTED      0     0     0",
+                    "          /dev/disk/by-id/disk-a     FAULTED      5     0     0",
+                ),
+            )
+            fake_run = self._make_fake_run(pool_health="FAULTED", status_stdout=status)
+            config = self._config(tmpdir)
+            with self.assertLogs("zfs_pool_check", level="ERROR"):
+                first = self._run_checker(config, fake_run)
+                second = self._run_checker(config, fake_run)
+            self.assertEqual(len(first), 1)
+            self.assertEqual(len(second), 1)
+            self.assertIn("[ZFS] unhealthy pool/vdev on ", second[0]["Subject"])
+
+    def test_scrub_repair_alerts_deduplicate_per_distinct_scrub(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            first_status = self._status_output(
+                scan_line=(
+                    "scrub repaired 4K in 00:05:12 with 1 errors "
+                    "on Sat Dec 19 03:05:12 2026"
+                ),
+            )
+            config = self._config(tmpdir)
+            with self.assertLogs("zfs_pool_check", level="WARNING"):
+                first = self._run_checker(
+                    config,
+                    self._make_fake_run(status_stdout=first_status),
+                )
+                second = self._run_checker(
+                    config,
+                    self._make_fake_run(status_stdout=first_status),
+                )
+            self.assertEqual(len(first), 1)
+            self.assertIn("[ZFS] scrub repaired data/errors on ", first[0]["Subject"])
+            self.assertEqual(second, [])
+
+            next_status = self._status_output(
+                scan_line=(
+                    "scrub repaired 8K in 00:05:30 with 0 errors "
+                    "on Sat Jan  2 03:05:30 2027"
+                ),
+            )
+            with self.assertLogs("zfs_pool_check", level="INFO"):
+                third = self._run_checker(
+                    config,
+                    self._make_fake_run(status_stdout=next_status),
+                )
+            self.assertEqual(len(third), 1)
+            self.assertIn("repaired 8K", third[0].get_payload())
+
+    def test_no_email_and_dry_run_do_not_invoke_mail_forward(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            status = self._status_output(
+                pool_state="DEGRADED",
+                scan_line=(
+                    "scrub repaired 4K in 00:05:12 with 1 errors "
+                    "on Sat Dec 19 03:05:12 2026"
+                ),
+                config_lines=(
+                    "        tank                         DEGRADED     0     0     0",
+                    "          /dev/disk/by-id/disk-b     FAULTED      2     0     0",
+                ),
+            )
+            fake_run = self._make_fake_run(pool_health="DEGRADED", status_stdout=status)
+            with self.assertLogs("zfs_pool_check", level="INFO"):
+                no_email_sent = self._run_checker(
+                    self._config(tmpdir, email_enabled=False),
+                    fake_run,
+                )
+                dry_run_sent = self._run_checker(
+                    self._config(tmpdir, dry_run=True),
+                    fake_run,
+                )
+            self.assertEqual(no_email_sent, [])
+            self.assertEqual(dry_run_sent, [])
+
+    def test_metrics_only_never_sends_email_even_when_unhealthy(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            status = self._status_output(
+                pool_state="DEGRADED",
+                config_lines=(
+                    "        tank                         DEGRADED     0     0     0",
+                    "          mirror-0                   DEGRADED     0     0     0",
+                    "            /dev/disk/by-id/disk-b   FAULTED      2     0     0",
+                ),
+            )
+            config = self._config(tmpdir, metrics_only=True)
+            with self.assertLogs("zfs_pool_check", level="INFO"):
+                sent = self._run_checker(
+                    config,
+                    self._make_fake_run(pool_health="DEGRADED", status_stdout=status),
+                )
+            self.assertEqual(sent, [])
+            prom_output = pathlib.Path(config.prometheus_file).read_text(
+                encoding="utf-8",
+            )
+            self.assertIn(
+                'vdev="/dev/disk/by-id/disk-b",class="data",state="FAULTED"} 0',
+                prom_output,
+            )
 
 
 if __name__ == "__main__":
