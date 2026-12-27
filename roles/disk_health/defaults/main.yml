@@ -5,6 +5,10 @@ disk_health_email_recipient: root
 disk_health_enable_email: true
 disk_health_email_on_ok: false
 disk_health_enable_self_tests: true
+# Skip scheduled SMART self-tests on SSD/NVMe drives by default; NVMe extended
+# self-tests severely degrade synchronous write latency on ZFS VM pools (e.g.
+# etcd), while ZFS scrubs and smartctl_exporter already monitor SSD health.
+disk_health_enable_ssd_self_tests: false
 disk_health_log_file: /var/log/disk_health.log
 disk_health_baselines_file: /etc/disk_health/baselines.json
 # Per-disk cumulative counter baselines keyed by disk serial number (from

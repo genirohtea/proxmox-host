@@ -14,7 +14,7 @@ import subprocess
 import sys
 from collections.abc import Mapping, Sequence
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 _LOGGER = logging.getLogger("disk_health")
 _DEFAULT_LOG_FILE = "/var/log/disk_health.log"
 _DEFAULT_BASELINES_FILE = "/etc/disk_health/baselines.json"
@@ -63,6 +63,7 @@ class Disk:
     model: str
     size_bytes: int
     serial: str = ""
+    rotational: bool | None = None
 
 
 @dataclasses.dataclass
@@ -77,6 +78,7 @@ class DiskReport:
     warnings: list[str]
     smartctl_exit_status: int
     baselines: dict[str, int] = dataclasses.field(default_factory=dict)
+    is_solid_state: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -91,6 +93,7 @@ class Config:
     now: datetime.datetime
     baselines_file: str | None = None
     email_on_ok: bool = False
+    ssd_self_tests_enabled: bool = False
 
     @property
     def week_number(self) -> int:
@@ -121,6 +124,12 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--no-self-tests",
         dest="self_tests_enabled",
         action="store_false",
+    )
+    parser.add_argument(
+        "--ssd-self-tests",
+        dest="ssd_self_tests_enabled",
+        action="store_true",
+        help="Also start scheduled SMART self-tests on SSD and NVMe disks.",
     )
     parser.add_argument("--mail-forward-bin", default=None, metavar="PATH")
     parser.add_argument("--baselines-file", default=None, metavar="PATH")
@@ -159,6 +168,22 @@ def _human_size(size_bytes: int) -> str:
     return f"{size_bytes} B"
 
 
+def _parse_rotational(value: object) -> bool | None:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return bool(value)
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in ("1", "true"):
+            return True
+        if normalized in ("0", "false"):
+            return False
+    return None
+
+
 def list_physical_disks() -> list[Disk]:
     """Enumerate physical disks, excluding virtual and memory-backed devices."""
     result = _run(
@@ -168,7 +193,7 @@ def list_physical_disks() -> list[Disk]:
             "--bytes",
             "--nodeps",
             "--output",
-            "NAME,TYPE,MODEL,SIZE,SERIAL",
+            "NAME,TYPE,MODEL,SIZE,SERIAL,ROTA",
         ],
     )
     if result.returncode != 0:
@@ -195,6 +220,7 @@ def list_physical_disks() -> list[Disk]:
                 model=str(device.get("model") or "Unknown model").strip(),
                 size_bytes=size_bytes,
                 serial=str(device.get("serial") or "").strip(),
+                rotational=_parse_rotational(device.get("rota")),
             ),
         )
     return sorted(disks, key=lambda disk: disk.path)
@@ -339,6 +365,19 @@ def _smart_available(health: str) -> bool:
     return health.upper() != "SMART NOT AVAILABLE"
 
 
+def _is_solid_state(disk: Disk, protocol: str, smart_output: str) -> bool:
+    """Return True when the device is an NVMe or SATA solid-state drive."""
+    if protocol == "NVMe" or disk.rotational is False:
+        return True
+    return bool(
+        re.search(
+            r"^\s*Rotation Rate:\s*Solid State Device\b",
+            smart_output,
+            re.IGNORECASE | re.MULTILINE,
+        ),
+    )
+
+
 def _metric_warnings(
     protocol: str,
     metrics: dict[str, str],
@@ -417,6 +456,7 @@ def inspect_disk(
         warnings=warnings,
         smartctl_exit_status=smart.returncode,
         baselines=disk_baselines,
+        is_solid_state=_is_solid_state(disk, protocol, output),
     )
 
 
@@ -528,6 +568,27 @@ def start_self_tests(disks: Sequence[Disk], test_type: str | None) -> list[str]:
     return messages
 
 
+def schedule_self_tests(
+    reports: Sequence[DiskReport],
+    test_type: str | None,
+    *,
+    include_ssd: bool = False,
+) -> list[str]:
+    if test_type is None:
+        return []
+    messages: list[str] = []
+    for report in reports:
+        if not _smart_available(report.health):
+            continue
+        if report.is_solid_state and not include_ssd:
+            messages.append(
+                f"{report.disk.path}: skipped {test_type} self-test (SSD/NVMe)",
+            )
+            continue
+        messages.extend(start_self_tests([report.disk], test_type))
+    return messages
+
+
 def run(config: Config) -> int:
     report_warnings: list[str] = []
     try:
@@ -551,9 +612,10 @@ def run(config: Config) -> int:
         inspect_disk(disk, baselines.get(disk.serial) if disk.serial else None)
         for disk in disks
     ]
-    test_messages = start_self_tests(
-        [report.disk for report in reports if _smart_available(report.health)],
+    test_messages = schedule_self_tests(
+        reports,
         config.self_test_type,
+        include_ssd=config.ssd_self_tests_enabled,
     )
     warning_count = len(report_warnings) + sum(
         len(report.warnings) for report in reports
@@ -594,6 +656,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         now=datetime.datetime.now(),
         baselines_file=args.baselines_file,
         email_on_ok=args.email_on_ok,
+        ssd_self_tests_enabled=args.ssd_self_tests_enabled,
     )
     return run(config)
 

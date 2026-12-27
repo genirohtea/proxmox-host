@@ -21,7 +21,9 @@ raises a warning only if its value increases above `N`. If the baselines file fa
 Prometheus SMART collection belongs to the `telemetry_agent` role's upstream `smartctl_exporter`. This role remains responsible for the human-readable report and scheduled self-tests, avoiding a second
 implementation of SMART metric parsing.
 
-On Sundays, the role starts alternating short and long SMART self-tests. Odd weeks use short tests and even weeks use long tests, preserving the schedule previously owned by the ZFS role.
+On Sundays, the role starts alternating short and long SMART self-tests on rotational (HDD) disks. Odd weeks use short tests and even weeks use long tests, preserving the schedule previously owned by the ZFS
+role. SSD and NVMe devices are skipped by default (`disk_health_enable_ssd_self_tests: false`) because NVMe self-tests can severely degrade synchronous write latency on ZFS VM pools while ZFS scrubs and
+`smartctl_exporter` already cover flash health.
 
 ## Role variables
 
@@ -29,7 +31,8 @@ On Sundays, the role starts alternating short and long SMART self-tests. Odd wee
 - `disk_health_email_recipient`: report recipient. Default: `root`.
 - `disk_health_enable_email`: allow sending report emails (warnings only by default, or all reports when `disk_health_email_on_ok: true`). Default: `true`.
 - `disk_health_email_on_ok`: also send an `OK` email when no warnings are detected. Default: `false`.
-- `disk_health_enable_self_tests`: schedule Sunday SMART tests. Default: `true`.
+- `disk_health_enable_self_tests`: schedule Sunday SMART tests on rotational disks. Default: `true`.
+- `disk_health_enable_ssd_self_tests`: also include SSD and NVMe devices in scheduled Sunday SMART tests. Default: `false`.
 - `disk_health_log_file`: report log. Default: `/var/log/disk_health.log`.
 - `disk_health_baselines_file`: JSON file storing per-disk metric baselines. Default: `/etc/disk_health/baselines.json`.
 - `disk_health_metric_baselines`: mapping of disk serial number to cumulative error-counter baselines. Default: `{}`.
