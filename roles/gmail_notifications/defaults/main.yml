@@ -1,4 +1,14 @@
 ---
-# defaults file for gmail_notifications
-# Secret UUIDs are now inlined at their lookup call sites in tasks/main.yml
-# (community.general.bitwarden_secrets_manager).
+# Secret lookup backend for Gmail relay credentials:
+#   - "bws":     Bitwarden Secrets Manager (status quo during pre-Pi staging)
+#   - "openbao": Production HA OpenBao KV v2 via controller-side mTLS auth/cert
+#                (set `proxmox_secret_backend: openbao` in inventory/group_vars)
+#   - "none":    Require gmail_{from_email,app_password,sitedomain} directly
+gmail_secret_backend: "{{ proxmox_secret_backend | default('bws') }}"
+
+gmail_openbao_addr: "{{ proxmox_openbao_addr | default('https://172.16.20.30:8200') }}"
+gmail_openbao_ca_cert: "{{ proxmox_openbao_ca_cert | default(lookup('env', 'HOME') ~ '/.local/state/openbao-custody/ca.crt') }}"
+gmail_openbao_client_cert: "{{ proxmox_openbao_client_cert | default(lookup('env', 'HOME') ~ '/.local/state/openbao-custody/ansible-proxmox-host.crt') }}"
+gmail_openbao_client_key: "{{ proxmox_openbao_client_key | default(lookup('env', 'HOME') ~ '/.local/state/openbao-custody/ansible-proxmox-host.key') }}"
+gmail_openbao_cert_role: "{{ proxmox_openbao_cert_role | default('ansible-proxmox-host') }}"
+gmail_openbao_kv_path: "proxmox/gmail"

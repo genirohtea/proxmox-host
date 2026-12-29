@@ -74,12 +74,124 @@
     - role: telemetry_agent
       tags: telemetry_agent
       when: telemetry_agent_enabled | default(false) | bool
-    - role: google_drive_mount
-      tags: google_drive_mount
+  # Post-bootstrap operational roles that require external secret backends
+  # (OpenBao or BWS). Placed in `tasks:` AFTER `roles:` so every base
+  # hypervisor bootstrap role (storage, ZFS, admin_user, GPU/VFIO, etc.) runs
+  # first even during a cold greenfield / dual-host bootstrap when OpenBao is
+  # not yet up (use `--skip-tags telemetry_agent,google_drive_mount,gmail_notifications`
+  # to skip cleanly on pass 1).
+  tasks:
+    # Disabled by default until google_drive_mount / stefangweichinger.ansible_rclone
+    # is replaced or fixed upstream:
+    #   1. stefangweichinger.ansible_rclone (0.2.6) force-symlinks
+    #      /usr/bin/fusermount3 -> /usr/bin/fusermount, which creates a circular
+    #      symlink loop (ELOOP) on Debian 13 (trixie) where fuse3 owns the real
+    #      /usr/bin/fusermount3 binary and fuse already symlinks fusermount -> fusermount3.
+    #   2. Its rclone-mount@.service.j2 template references legacy bare
+    #      `ansible_user_id` / `ansible_user_gid`, failing under
+    #      `inject_facts_as_vars=False` (silently swallowed by google_drive_mount's rescue).
+    # Opt back in explicitly with `-e google_drive_mount_enabled=true` once resolved.
+    #
+    # Evaluate once before the block so `Populate google_drive_mount facts`
+    # does not flip the block's `when:` false and skip `always:` token revocation.
+    - name: "Determine whether Google Drive rclone credentials require OpenBao lookup"
+      tags:
+        - google_drive_mount
+      ansible.builtin.set_fact:
+        _rclonedrive_openbao_fetch: >-
+          {{
+            (google_drive_mount_enabled | default(false) | bool)
+            and ((proxmox_secret_backend | default('bws')) == 'openbao')
+            and (
+              gdrive_client_id is not defined or
+              gdrive_client_secret is not defined or
+              gdrive_token is not defined or
+              gdrive_password is not defined or
+              gdrive_password_salt is not defined
+            )
+          }}
+
+    - name: "Fetch Google Drive rclone credentials from OpenBao KV v2"
+      tags:
+        - google_drive_mount
+      when: _rclonedrive_openbao_fetch | bool
+      block:
+        - name: "Authenticate to OpenBao via scoped mTLS cert for rclonedrive"
+          ansible.builtin.uri:
+            url: "{{ proxmox_openbao_addr | default('https://172.16.20.30:8200') }}/v1/auth/cert/login"
+            method: POST
+            ca_path: "{{ proxmox_openbao_ca_cert | default(lookup('env', 'HOME') ~ '/.local/state/openbao-custody/ca.crt') }}"
+            client_cert: "{{ proxmox_openbao_client_cert | default(lookup('env', 'HOME') ~ '/.local/state/openbao-custody/ansible-proxmox-host.crt') }}"
+            client_key: "{{ proxmox_openbao_client_key | default(lookup('env', 'HOME') ~ '/.local/state/openbao-custody/ansible-proxmox-host.key') }}"
+            body_format: json
+            body:
+              name: "{{ proxmox_openbao_cert_role | default('ansible-proxmox-host') }}"
+            return_content: true
+          delegate_to: localhost
+          become: false
+          check_mode: false
+          register: _rclonedrive_openbao_login
+          no_log: true
+
+        - name: "Read Google Drive rclone credentials from OpenBao KV v2"
+          ansible.builtin.uri:
+            url: "{{ proxmox_openbao_addr | default('https://172.16.20.30:8200') }}/v1/kv/data/proxmox/rclonedrive"
+            method: GET
+            ca_path: "{{ proxmox_openbao_ca_cert | default(lookup('env', 'HOME') ~ '/.local/state/openbao-custody/ca.crt') }}"
+            headers:
+              X-Vault-Token: "{{ _rclonedrive_openbao_login.json.auth.client_token }}"
+            return_content: true
+          delegate_to: localhost
+          become: false
+          check_mode: false
+          register: _rclonedrive_openbao_secret
+          no_log: true
+
+        - name: "Populate google_drive_mount facts from OpenBao"
+          ansible.builtin.set_fact:
+            gdrive_client_id: "{{ gdrive_client_id | default(_rclonedrive_openbao_secret.json.data.data.client_id) }}"
+            gdrive_client_secret: "{{ gdrive_client_secret | default(_rclonedrive_openbao_secret.json.data.data.client_secret) }}"
+            # Leading space matches google_drive_mount/tasks/main.yml so Ansible keeps the JSON token as a string.
+            gdrive_token: "{{ gdrive_token | default(' ' ~ _rclonedrive_openbao_secret.json.data.data.token) }}"
+            gdrive_password: "{{ gdrive_password | default(_rclonedrive_openbao_secret.json.data.data.password) }}"
+            gdrive_password_salt: "{{ gdrive_password_salt | default(_rclonedrive_openbao_secret.json.data.data.salt) }}"
+          no_log: true
+      always:
+        - name: "Revoke ephemeral OpenBao token for rclonedrive"
+          when: _rclonedrive_openbao_login is defined and (_rclonedrive_openbao_login.json.auth.client_token | default('') | length > 0)
+          ansible.builtin.uri:
+            url: "{{ proxmox_openbao_addr | default('https://172.16.20.30:8200') }}/v1/auth/token/revoke-self"
+            method: POST
+            ca_path: "{{ proxmox_openbao_ca_cert | default(lookup('env', 'HOME') ~ '/.local/state/openbao-custody/ca.crt') }}"
+            headers:
+              X-Vault-Token: "{{ _rclonedrive_openbao_login.json.auth.client_token }}"
+            status_code: [200, 204]
+          delegate_to: localhost
+          become: false
+          check_mode: false
+          failed_when: false
+          no_log: true
+
+    - name: "Configure Google Drive rclone mount"
+      ansible.builtin.include_role:
+        name: google_drive_mount
+        apply:
+          tags:
+            - google_drive_mount
+      tags:
+        - google_drive_mount
+      when: google_drive_mount_enabled | default(false) | bool
       vars:
         folder_names:
           - "proxmox_etc_backups/{{ inventory_hostname }}/"
         site: "{{ hostvars[inventory_hostname].site }}"
         deploy_env: "prod"
-    - role: gmail_notifications
-      tags: gmail_notifications
+
+    - name: "Configure Gmail notifications"
+      ansible.builtin.include_role:
+        name: gmail_notifications
+        apply:
+          tags:
+            - gmail_notifications
+      tags:
+        - gmail_notifications

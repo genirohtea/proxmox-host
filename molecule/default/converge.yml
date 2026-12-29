@@ -12,13 +12,6 @@
         cache_valid_time: 600
       when: ansible_facts.os_family == 'Debian'
 
-    - name: Install bws sdk
-      ansible.builtin.pip:
-        # 0.1.1 has error: 'BitwardenClient' object has no attribute 'access_token_login'
-        name: bitwarden-sdk==0.1.0
-        state: present
-      delegate_to: localhost
-
     - name: Show ansible version
       ansible.builtin.debug:
         msg: "Ansible Version: {{ ansible_version.full }}"
