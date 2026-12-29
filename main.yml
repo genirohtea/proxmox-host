@@ -7,72 +7,6 @@
         that: "ansible_version.full is version_compare('2.21', '>=')"
         msg: >
           "Ansible is out of date."
-
-    - name: "Fetch Google Drive rclone credentials from OpenBao KV v2"
-      tags:
-        - google_drive_mount
-      when:
-        - google_drive_mount_enabled | default(true) | bool
-        - (proxmox_secret_backend | default('bws')) == "openbao"
-        - >-
-          gdrive_client_id is not defined or
-          gdrive_client_secret is not defined or
-          gdrive_token is not defined or
-          gdrive_password is not defined or
-          gdrive_password_salt is not defined
-      block:
-        - name: "Authenticate to OpenBao via scoped mTLS cert for rclonedrive"
-          ansible.builtin.uri:
-            url: "{{ proxmox_openbao_addr | default('https://172.16.20.30:8200') }}/v1/auth/cert/login"
-            method: POST
-            ca_path: "{{ proxmox_openbao_ca_cert | default(lookup('env', 'HOME') ~ '/.local/state/openbao-custody/custody-c-recovery-ca/ca.crt') }}"
-            client_cert: "{{ proxmox_openbao_client_cert | default(lookup('env', 'HOME') ~ '/.local/state/openbao-custody/custody-c-recovery-ca/ansible-proxmox-host.crt') }}"
-            client_key: "{{ proxmox_openbao_client_key | default(lookup('env', 'HOME') ~ '/.local/state/openbao-custody/custody-c-recovery-ca/ansible-proxmox-host.key') }}"
-            body_format: json
-            body:
-              name: "{{ proxmox_openbao_cert_role | default('ansible-proxmox-host') }}"
-            return_content: true
-          delegate_to: localhost
-          become: false
-          register: _rclonedrive_openbao_login
-          no_log: true
-
-        - name: "Read Google Drive rclone credentials from OpenBao KV v2"
-          ansible.builtin.uri:
-            url: "{{ proxmox_openbao_addr | default('https://172.16.20.30:8200') }}/v1/kv/data/proxmox/rclonedrive"
-            method: GET
-            ca_path: "{{ proxmox_openbao_ca_cert | default(lookup('env', 'HOME') ~ '/.local/state/openbao-custody/custody-c-recovery-ca/ca.crt') }}"
-            headers:
-              X-Vault-Token: "{{ _rclonedrive_openbao_login.json.auth.client_token }}"
-            return_content: true
-          delegate_to: localhost
-          become: false
-          register: _rclonedrive_openbao_secret
-          no_log: true
-
-        - name: "Populate google_drive_mount facts from OpenBao"
-          ansible.builtin.set_fact:
-            gdrive_client_id: "{{ gdrive_client_id | default(_rclonedrive_openbao_secret.json.data.data.client_id) }}"
-            gdrive_client_secret: "{{ gdrive_client_secret | default(_rclonedrive_openbao_secret.json.data.data.client_secret) }}"
-            # Leading space matches google_drive_mount/tasks/main.yml so Ansible keeps the JSON token as a string.
-            gdrive_token: "{{ gdrive_token | default(' ' ~ _rclonedrive_openbao_secret.json.data.data.token) }}"
-            gdrive_password: "{{ gdrive_password | default(_rclonedrive_openbao_secret.json.data.data.password) }}"
-            gdrive_password_salt: "{{ gdrive_password_salt | default(_rclonedrive_openbao_secret.json.data.data.salt) }}"
-          no_log: true
-      always:
-        - name: "Revoke ephemeral OpenBao token for rclonedrive"
-          when: _rclonedrive_openbao_login is defined and (_rclonedrive_openbao_login.json.auth.client_token | default('') | length > 0)
-          ansible.builtin.uri:
-            url: "{{ proxmox_openbao_addr | default('https://172.16.20.30:8200') }}/v1/auth/token/revoke-self"
-            method: POST
-            ca_path: "{{ proxmox_openbao_ca_cert | default(lookup('env', 'HOME') ~ '/.local/state/openbao-custody/custody-c-recovery-ca/ca.crt') }}"
-            headers:
-              X-Vault-Token: "{{ _rclonedrive_openbao_login.json.auth.client_token }}"
-            status_code: [200, 204]
-          delegate_to: localhost
-          become: false
-          failed_when: false
-          no_log: true
   roles:
     - role: disable_subscription_nag
       tags: disable_subscription_nag
@@ -140,13 +74,99 @@
     - role: telemetry_agent
       tags: telemetry_agent
       when: telemetry_agent_enabled | default(false) | bool
-    - role: google_drive_mount
-      tags: google_drive_mount
+  # Post-bootstrap operational roles that require external secret backends
+  # (OpenBao or BWS). Placed in `tasks:` AFTER `roles:` so every base
+  # hypervisor bootstrap role (storage, ZFS, admin_user, GPU/VFIO, etc.) runs
+  # first even during a cold greenfield / dual-host bootstrap when OpenBao is
+  # not yet up (use `--skip-tags telemetry_agent,google_drive_mount,gmail_notifications`
+  # to skip cleanly on pass 1).
+  tasks:
+    - name: "Fetch Google Drive rclone credentials from OpenBao KV v2"
+      tags:
+        - google_drive_mount
+      when:
+        - google_drive_mount_enabled | default(true) | bool
+        - (proxmox_secret_backend | default('bws')) == "openbao"
+        - >-
+          gdrive_client_id is not defined or
+          gdrive_client_secret is not defined or
+          gdrive_token is not defined or
+          gdrive_password is not defined or
+          gdrive_password_salt is not defined
+      block:
+        - name: "Authenticate to OpenBao via scoped mTLS cert for rclonedrive"
+          ansible.builtin.uri:
+            url: "{{ proxmox_openbao_addr | default('https://172.16.20.30:8200') }}/v1/auth/cert/login"
+            method: POST
+            ca_path: "{{ proxmox_openbao_ca_cert | default(lookup('env', 'HOME') ~ '/.local/state/openbao-custody/custody-c-recovery-ca/ca.crt') }}"
+            client_cert: "{{ proxmox_openbao_client_cert | default(lookup('env', 'HOME') ~ '/.local/state/openbao-custody/custody-c-recovery-ca/ansible-proxmox-host.crt') }}"
+            client_key: "{{ proxmox_openbao_client_key | default(lookup('env', 'HOME') ~ '/.local/state/openbao-custody/custody-c-recovery-ca/ansible-proxmox-host.key') }}"
+            body_format: json
+            body:
+              name: "{{ proxmox_openbao_cert_role | default('ansible-proxmox-host') }}"
+            return_content: true
+          delegate_to: localhost
+          become: false
+          register: _rclonedrive_openbao_login
+          no_log: true
+
+        - name: "Read Google Drive rclone credentials from OpenBao KV v2"
+          ansible.builtin.uri:
+            url: "{{ proxmox_openbao_addr | default('https://172.16.20.30:8200') }}/v1/kv/data/proxmox/rclonedrive"
+            method: GET
+            ca_path: "{{ proxmox_openbao_ca_cert | default(lookup('env', 'HOME') ~ '/.local/state/openbao-custody/custody-c-recovery-ca/ca.crt') }}"
+            headers:
+              X-Vault-Token: "{{ _rclonedrive_openbao_login.json.auth.client_token }}"
+            return_content: true
+          delegate_to: localhost
+          become: false
+          register: _rclonedrive_openbao_secret
+          no_log: true
+
+        - name: "Populate google_drive_mount facts from OpenBao"
+          ansible.builtin.set_fact:
+            gdrive_client_id: "{{ gdrive_client_id | default(_rclonedrive_openbao_secret.json.data.data.client_id) }}"
+            gdrive_client_secret: "{{ gdrive_client_secret | default(_rclonedrive_openbao_secret.json.data.data.client_secret) }}"
+            # Leading space matches google_drive_mount/tasks/main.yml so Ansible keeps the JSON token as a string.
+            gdrive_token: "{{ gdrive_token | default(' ' ~ _rclonedrive_openbao_secret.json.data.data.token) }}"
+            gdrive_password: "{{ gdrive_password | default(_rclonedrive_openbao_secret.json.data.data.password) }}"
+            gdrive_password_salt: "{{ gdrive_password_salt | default(_rclonedrive_openbao_secret.json.data.data.salt) }}"
+          no_log: true
+      always:
+        - name: "Revoke ephemeral OpenBao token for rclonedrive"
+          when: _rclonedrive_openbao_login is defined and (_rclonedrive_openbao_login.json.auth.client_token | default('') | length > 0)
+          ansible.builtin.uri:
+            url: "{{ proxmox_openbao_addr | default('https://172.16.20.30:8200') }}/v1/auth/token/revoke-self"
+            method: POST
+            ca_path: "{{ proxmox_openbao_ca_cert | default(lookup('env', 'HOME') ~ '/.local/state/openbao-custody/custody-c-recovery-ca/ca.crt') }}"
+            headers:
+              X-Vault-Token: "{{ _rclonedrive_openbao_login.json.auth.client_token }}"
+            status_code: [200, 204]
+          delegate_to: localhost
+          become: false
+          failed_when: false
+          no_log: true
+
+    - name: "Configure Google Drive rclone mount"
+      ansible.builtin.include_role:
+        name: google_drive_mount
+        apply:
+          tags:
+            - google_drive_mount
+      tags:
+        - google_drive_mount
       when: google_drive_mount_enabled | default(true) | bool
       vars:
         folder_names:
           - "proxmox_etc_backups/{{ inventory_hostname }}/"
         site: "{{ hostvars[inventory_hostname].site }}"
         deploy_env: "prod"
-    - role: gmail_notifications
-      tags: gmail_notifications
+
+    - name: "Configure Gmail notifications"
+      ansible.builtin.include_role:
+        name: gmail_notifications
+        apply:
+          tags:
+            - gmail_notifications
+      tags:
+        - gmail_notifications
