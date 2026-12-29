@@ -31,6 +31,7 @@
             return_content: true
           delegate_to: localhost
           become: false
+          check_mode: false
           register: _gmail_openbao_login
           no_log: true
 
@@ -44,6 +45,7 @@
             return_content: true
           delegate_to: localhost
           become: false
+          check_mode: false
           register: _gmail_openbao_secret
           no_log: true
 
@@ -65,6 +67,7 @@
             status_code: [200, 204]
           delegate_to: localhost
           become: false
+          check_mode: false
           failed_when: false
           no_log: true
 
