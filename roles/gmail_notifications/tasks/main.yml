@@ -1,10 +1,22 @@
 ---
 - name: "Setup Gmail notifications"
   block:
+    # Evaluate once before the block so `Populate Gmail facts` does not flip
+    # the block's `when:` false and skip `always:` token revocation.
+    - name: "Determine whether Gmail credentials require OpenBao lookup"
+      ansible.builtin.set_fact:
+        _gmail_openbao_fetch: >-
+          {{
+            (gmail_secret_backend in ['openbao'])
+            and (
+              gmail_from_email is not defined or
+              gmail_app_password is not defined or
+              gmail_sitedomain is not defined
+            )
+          }}
+
     - name: "Fetch Gmail credentials from OpenBao KV v2"
-      when:
-        - gmail_secret_backend == "openbao"
-        - gmail_from_email is not defined or gmail_app_password is not defined or gmail_sitedomain is not defined
+      when: _gmail_openbao_fetch | bool
       block:
         - name: "Authenticate to OpenBao via scoped mTLS cert"
           ansible.builtin.uri:

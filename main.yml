@@ -81,18 +81,29 @@
   # not yet up (use `--skip-tags telemetry_agent,google_drive_mount,gmail_notifications`
   # to skip cleanly on pass 1).
   tasks:
+    # Evaluate once before the block so `Populate google_drive_mount facts`
+    # does not flip the block's `when:` false and skip `always:` token revocation.
+    - name: "Determine whether Google Drive rclone credentials require OpenBao lookup"
+      tags:
+        - google_drive_mount
+      ansible.builtin.set_fact:
+        _rclonedrive_openbao_fetch: >-
+          {{
+            (google_drive_mount_enabled | default(true) | bool)
+            and ((proxmox_secret_backend | default('bws')) == 'openbao')
+            and (
+              gdrive_client_id is not defined or
+              gdrive_client_secret is not defined or
+              gdrive_token is not defined or
+              gdrive_password is not defined or
+              gdrive_password_salt is not defined
+            )
+          }}
+
     - name: "Fetch Google Drive rclone credentials from OpenBao KV v2"
       tags:
         - google_drive_mount
-      when:
-        - google_drive_mount_enabled | default(true) | bool
-        - (proxmox_secret_backend | default('bws')) == "openbao"
-        - >-
-          gdrive_client_id is not defined or
-          gdrive_client_secret is not defined or
-          gdrive_token is not defined or
-          gdrive_password is not defined or
-          gdrive_password_salt is not defined
+      when: _rclonedrive_openbao_fetch | bool
       block:
         - name: "Authenticate to OpenBao via scoped mTLS cert for rclonedrive"
           ansible.builtin.uri:
