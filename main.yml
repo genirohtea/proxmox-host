@@ -81,6 +81,17 @@
   # not yet up (use `--skip-tags telemetry_agent,google_drive_mount,gmail_notifications`
   # to skip cleanly on pass 1).
   tasks:
+    # Disabled by default until google_drive_mount / stefangweichinger.ansible_rclone
+    # is replaced or fixed upstream:
+    #   1. stefangweichinger.ansible_rclone (0.2.6) force-symlinks
+    #      /usr/bin/fusermount3 -> /usr/bin/fusermount, which creates a circular
+    #      symlink loop (ELOOP) on Debian 13 (trixie) where fuse3 owns the real
+    #      /usr/bin/fusermount3 binary and fuse already symlinks fusermount -> fusermount3.
+    #   2. Its rclone-mount@.service.j2 template references legacy bare
+    #      `ansible_user_id` / `ansible_user_gid`, failing under
+    #      `inject_facts_as_vars=False` (silently swallowed by google_drive_mount's rescue).
+    # Opt back in explicitly with `-e google_drive_mount_enabled=true` once resolved.
+    #
     # Evaluate once before the block so `Populate google_drive_mount facts`
     # does not flip the block's `when:` false and skip `always:` token revocation.
     - name: "Determine whether Google Drive rclone credentials require OpenBao lookup"
@@ -89,7 +100,7 @@
       ansible.builtin.set_fact:
         _rclonedrive_openbao_fetch: >-
           {{
-            (google_drive_mount_enabled | default(true) | bool)
+            (google_drive_mount_enabled | default(false) | bool)
             and ((proxmox_secret_backend | default('bws')) == 'openbao')
             and (
               gdrive_client_id is not defined or
@@ -169,7 +180,7 @@
             - google_drive_mount
       tags:
         - google_drive_mount
-      when: google_drive_mount_enabled | default(true) | bool
+      when: google_drive_mount_enabled | default(false) | bool
       vars:
         folder_names:
           - "proxmox_etc_backups/{{ inventory_hostname }}/"
