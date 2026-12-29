@@ -55,6 +55,18 @@ telemetry_agent_loki_push_url: "https://loki-push.{{ telemetry_agent_cluster_env
 telemetry_agent_bws_internal_domain_id: ""
 telemetry_agent_bws_api_key_id: ""
 
+# Secret lookup backend: "bws" (status quo during pre-Pi staging), "openbao"
+# (controller-side mTLS auth/cert against VIP .30:8200), or "none" (explicit vars).
+telemetry_agent_secret_backend: "{{ proxmox_secret_backend | default('bws') }}"
+telemetry_agent_openbao_addr: "{{ proxmox_openbao_addr | default('https://172.16.20.30:8200') }}"
+telemetry_agent_openbao_ca_cert: "{{ proxmox_openbao_ca_cert | default(lookup('env', 'HOME') ~ '/.local/state/openbao-custody/custody-c-recovery-ca/ca.crt') }}"
+telemetry_agent_openbao_client_cert: "{{ proxmox_openbao_client_cert | default(lookup('env', 'HOME') ~ '/.local/state/openbao-custody/custody-c-recovery-ca/ansible-proxmox-host.crt') }}"
+telemetry_agent_openbao_client_key: "{{ proxmox_openbao_client_key | default(lookup('env', 'HOME') ~ '/.local/state/openbao-custody/custody-c-recovery-ca/ansible-proxmox-host.key') }}"
+telemetry_agent_openbao_cert_role: "{{ proxmox_openbao_cert_role | default('ansible-proxmox-host') }}"
+telemetry_agent_openbao_domains_path: "shared/domains"
+telemetry_agent_openbao_client_slot: "a"
+telemetry_agent_openbao_api_key_path: "shared/telemetry/{{ telemetry_agent_cluster_env }}/{{ telemetry_agent_host_label }}-{{ telemetry_agent_openbao_client_slot }}" # pragma: allowlist secret
+
 telemetry_agent_secret_dir: "/etc/alloy/credentials"
 telemetry_agent_api_key_path: "{{ telemetry_agent_secret_dir }}/telemetry-api-key"
 

@@ -1,9 +1,66 @@
 ---
 - name: "Setup Gmail notifications"
   block:
+    - name: "Fetch Gmail credentials from OpenBao KV v2"
+      when:
+        - gmail_secret_backend == "openbao"
+        - gmail_from_email is not defined or gmail_app_password is not defined or gmail_sitedomain is not defined
+      block:
+        - name: "Authenticate to OpenBao via scoped mTLS cert"
+          ansible.builtin.uri:
+            url: "{{ gmail_openbao_addr }}/v1/auth/cert/login"
+            method: POST
+            ca_path: "{{ gmail_openbao_ca_cert }}"
+            client_cert: "{{ gmail_openbao_client_cert }}"
+            client_key: "{{ gmail_openbao_client_key }}"
+            body_format: json
+            body:
+              name: "{{ gmail_openbao_cert_role }}"
+            return_content: true
+          delegate_to: localhost
+          become: false
+          register: _gmail_openbao_login
+          no_log: true
+
+        - name: "Read Gmail credentials from OpenBao KV v2"
+          ansible.builtin.uri:
+            url: "{{ gmail_openbao_addr }}/v1/kv/data/{{ gmail_openbao_kv_path }}"
+            method: GET
+            ca_path: "{{ gmail_openbao_ca_cert }}"
+            headers:
+              X-Vault-Token: "{{ _gmail_openbao_login.json.auth.client_token }}"
+            return_content: true
+          delegate_to: localhost
+          become: false
+          register: _gmail_openbao_secret
+          no_log: true
+
+        - name: "Populate Gmail facts from OpenBao"
+          ansible.builtin.set_fact:
+            gmail_from_email: "{{ gmail_from_email | default(_gmail_openbao_secret.json.data.data.from_email) }}"
+            gmail_app_password: "{{ gmail_app_password | default(_gmail_openbao_secret.json.data.data.app_password) }}"
+            gmail_sitedomain: "{{ gmail_sitedomain | default(_gmail_openbao_secret.json.data.data.site_domain) }}"
+          no_log: true
+      always:
+        - name: "Revoke ephemeral OpenBao token"
+          when: _gmail_openbao_login is defined and (_gmail_openbao_login.json.auth.client_token | default('') | length > 0)
+          ansible.builtin.uri:
+            url: "{{ gmail_openbao_addr }}/v1/auth/token/revoke-self"
+            method: POST
+            ca_path: "{{ gmail_openbao_ca_cert }}"
+            headers:
+              X-Vault-Token: "{{ _gmail_openbao_login.json.auth.client_token }}"
+            status_code: [200, 204]
+          delegate_to: localhost
+          become: false
+          failed_when: false
+          no_log: true
+
     # kvk-gmailproxnotify-<env>-<site>-email
     - name: "Get secret from BWS: gmail_from_email"
-      when: gmail_from_email is not defined
+      when:
+        - gmail_secret_backend == "bws"
+        - gmail_from_email is not defined
       ansible.builtin.set_fact:
         gmail_from_email: "{{ lookup('community.general.bitwarden_secrets_manager', 'ec943392-680d-4073-b1cc-b1d8002ed30c').value }}" # yamllint disable-line rule:line-length
 
@@ -11,13 +68,17 @@
     # Generated here: https://myaccount.google.com/apppasswords
     # Requires 2FA to be enabled on the relevant account
     - name: "Get secret from BWS: gmail_app_password"
-      when: gmail_app_password is not defined
+      when:
+        - gmail_secret_backend == "bws"
+        - gmail_app_password is not defined
       ansible.builtin.set_fact:
         gmail_app_password: "{{ lookup('community.general.bitwarden_secrets_manager', '1ec9734a-8846-44ed-ab79-b1d800322d4f').value }}" # yamllint disable-line rule:line-length
 
     # kvk-gmailproxnotify-<env>-<site>-sitedomain
     - name: "Get secret from BWS: gmail_sitedomain"
-      when: gmail_sitedomain is not defined
+      when:
+        - gmail_secret_backend == "bws"
+        - gmail_sitedomain is not defined
       ansible.builtin.set_fact:
         gmail_sitedomain: "{{ lookup('community.general.bitwarden_secrets_manager', 'ff28e31a-d406-4f36-953c-b1d8003fd2b1').value }}" # yamllint disable-line rule:line-length
 

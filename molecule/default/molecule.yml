@@ -32,6 +32,10 @@ provisioner:
       all:
         allow_reboot: false
         bootloader_type: grub
+        gmail_app_password: "molecule-not-a-real-password" # pragma: allowlist secret
+        gmail_from_email: "molecule@example.invalid"
+        gmail_sitedomain: "example.invalid"
+        google_drive_mount_enabled: false
         is_root_email_set: true
         pinned_kernel_version: "6.5.13-3-pve"
         site: molecule
