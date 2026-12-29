@@ -7,8 +7,8 @@
 gmail_secret_backend: "{{ proxmox_secret_backend | default('bws') }}"
 
 gmail_openbao_addr: "{{ proxmox_openbao_addr | default('https://172.16.20.30:8200') }}"
-gmail_openbao_ca_cert: "{{ proxmox_openbao_ca_cert | default(lookup('env', 'HOME') ~ '/.local/state/openbao-custody/custody-c-recovery-ca/ca.crt') }}"
-gmail_openbao_client_cert: "{{ proxmox_openbao_client_cert | default(lookup('env', 'HOME') ~ '/.local/state/openbao-custody/custody-c-recovery-ca/ansible-proxmox-host.crt') }}"
-gmail_openbao_client_key: "{{ proxmox_openbao_client_key | default(lookup('env', 'HOME') ~ '/.local/state/openbao-custody/custody-c-recovery-ca/ansible-proxmox-host.key') }}"
+gmail_openbao_ca_cert: "{{ proxmox_openbao_ca_cert | default(lookup('env', 'HOME') ~ '/.local/state/openbao-custody/ca.crt') }}"
+gmail_openbao_client_cert: "{{ proxmox_openbao_client_cert | default(lookup('env', 'HOME') ~ '/.local/state/openbao-custody/ansible-proxmox-host.crt') }}"
+gmail_openbao_client_key: "{{ proxmox_openbao_client_key | default(lookup('env', 'HOME') ~ '/.local/state/openbao-custody/ansible-proxmox-host.key') }}"
 gmail_openbao_cert_role: "{{ proxmox_openbao_cert_role | default('ansible-proxmox-host') }}"
 gmail_openbao_kv_path: "proxmox/gmail"

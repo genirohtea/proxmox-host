@@ -120,9 +120,9 @@
           ansible.builtin.uri:
             url: "{{ proxmox_openbao_addr | default('https://172.16.20.30:8200') }}/v1/auth/cert/login"
             method: POST
-            ca_path: "{{ proxmox_openbao_ca_cert | default(lookup('env', 'HOME') ~ '/.local/state/openbao-custody/custody-c-recovery-ca/ca.crt') }}"
-            client_cert: "{{ proxmox_openbao_client_cert | default(lookup('env', 'HOME') ~ '/.local/state/openbao-custody/custody-c-recovery-ca/ansible-proxmox-host.crt') }}"
-            client_key: "{{ proxmox_openbao_client_key | default(lookup('env', 'HOME') ~ '/.local/state/openbao-custody/custody-c-recovery-ca/ansible-proxmox-host.key') }}"
+            ca_path: "{{ proxmox_openbao_ca_cert | default(lookup('env', 'HOME') ~ '/.local/state/openbao-custody/ca.crt') }}"
+            client_cert: "{{ proxmox_openbao_client_cert | default(lookup('env', 'HOME') ~ '/.local/state/openbao-custody/ansible-proxmox-host.crt') }}"
+            client_key: "{{ proxmox_openbao_client_key | default(lookup('env', 'HOME') ~ '/.local/state/openbao-custody/ansible-proxmox-host.key') }}"
             body_format: json
             body:
               name: "{{ proxmox_openbao_cert_role | default('ansible-proxmox-host') }}"
@@ -137,7 +137,7 @@
           ansible.builtin.uri:
             url: "{{ proxmox_openbao_addr | default('https://172.16.20.30:8200') }}/v1/kv/data/proxmox/rclonedrive"
             method: GET
-            ca_path: "{{ proxmox_openbao_ca_cert | default(lookup('env', 'HOME') ~ '/.local/state/openbao-custody/custody-c-recovery-ca/ca.crt') }}"
+            ca_path: "{{ proxmox_openbao_ca_cert | default(lookup('env', 'HOME') ~ '/.local/state/openbao-custody/ca.crt') }}"
             headers:
               X-Vault-Token: "{{ _rclonedrive_openbao_login.json.auth.client_token }}"
             return_content: true
@@ -162,7 +162,7 @@
           ansible.builtin.uri:
             url: "{{ proxmox_openbao_addr | default('https://172.16.20.30:8200') }}/v1/auth/token/revoke-self"
             method: POST
-            ca_path: "{{ proxmox_openbao_ca_cert | default(lookup('env', 'HOME') ~ '/.local/state/openbao-custody/custody-c-recovery-ca/ca.crt') }}"
+            ca_path: "{{ proxmox_openbao_ca_cert | default(lookup('env', 'HOME') ~ '/.local/state/openbao-custody/ca.crt') }}"
             headers:
               X-Vault-Token: "{{ _rclonedrive_openbao_login.json.auth.client_token }}"
             status_code: [200, 204]
